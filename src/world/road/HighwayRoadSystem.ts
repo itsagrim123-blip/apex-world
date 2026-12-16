@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { injectCloudShadowShader } from '../clouds/CloudWorldCoupling';
 import { applyWetAsphaltShader, type WetAsphaltUniforms } from '../../shaders/WetAsphaltShader';
 import {
   COASTAL_OCEAN_Y,
@@ -123,6 +124,7 @@ export class HighwayRoadSystem {
       envMapIntensity: 1.08,
     });
     this.wetUniforms = applyWetAsphaltShader(this.roadMaterial, this.textures.asphaltPuddleMask);
+    injectCloudShadowShader(this.roadMaterial, 0.85);
 
     this.gravelMaterial = new THREE.MeshStandardMaterial({
       map: this.textures.gravelAlbedo,
@@ -136,6 +138,7 @@ export class HighwayRoadSystem {
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
+    injectCloudShadowShader(this.gravelMaterial, 0.88);
 
     this.concreteMaterial = new THREE.MeshStandardMaterial({
       map: this.textures.concreteAlbedo,
@@ -145,6 +148,7 @@ export class HighwayRoadSystem {
       roughness: 0.88,
       metalness: 0.04,
     });
+    injectCloudShadowShader(this.concreteMaterial, 0.88);
   }
 
   public onOriginShift(shift: THREE.Vector3): void {
@@ -169,9 +173,15 @@ export class HighwayRoadSystem {
   public getDrawCallCount(): number {
     let calls = 0;
     for (const chunk of this.chunks.values()) {
-      calls += chunk.drawCallCount;
+      if (chunk.group.visible) calls += chunk.drawCallCount;
     }
     return calls;
+  }
+
+  private mobileMode = false;
+
+  public setMobileMode(mobile: boolean): void {
+    this.mobileMode = mobile;
   }
 
   public update(
@@ -215,8 +225,8 @@ export class HighwayRoadSystem {
 
     // Convert cameraAbsZ -> forward coordinate u = -absZ
     const cameraU = -cameraAbsZ;
-    const minU = cameraU - BEHIND_PRUNE_M;
-    const maxU = cameraU + AHEAD_STREAM_M;
+    const minU = cameraU - (this.mobileMode ? 140 : BEHIND_PRUNE_M);
+    const maxU = cameraU + (this.mobileMode ? 360 : AHEAD_STREAM_M);
 
     const minChunkIdx = Math.floor(minU / HIGHWAY_CHUNK_LENGTH_M);
     const maxChunkIdx = Math.floor(maxU / HIGHWAY_CHUNK_LENGTH_M);

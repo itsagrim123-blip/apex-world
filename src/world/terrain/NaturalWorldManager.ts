@@ -5,7 +5,7 @@ import { getBiomeBlend, type BiomeWeights } from '../WorldQuery';
 import { GrassSystem } from '../foliage/GrassSystem';
 import { TreeSystem } from '../foliage/TreeSystem';
 import { GeologySystem } from '../geology/GeologySystem';
-import { WaterSystem } from '../water/WaterSystem';
+import { PhysicalWaterSystem } from '../water/PhysicalWaterSystem';
 import { MountainHorizonSystem } from './MountainHorizonSystem';
 import { TerrainChunkSystem } from './TerrainChunkSystem';
 import { type TerrainTextureSet } from './TerrainTextures';
@@ -30,6 +30,7 @@ export interface NaturalWorldDebugStats {
   treeDrawCalls: number;
   oceanActive: boolean;
   riverCount: number;
+  puddleActive: boolean;
   waterDrawCalls: number;
   boulderInstances: number;
   logInstances: number;
@@ -61,7 +62,7 @@ export class NaturalWorldManager {
   public readonly mountains: MountainHorizonSystem;
   public readonly grass: GrassSystem;
   public readonly trees: TreeSystem;
-  public readonly water: WaterSystem;
+  public readonly water: PhysicalWaterSystem;
   public readonly geology: GeologySystem;
 
   private readonly sharedAssets: SharedWorldAssetBundle;
@@ -79,7 +80,7 @@ export class NaturalWorldManager {
     this.mountains = new MountainHorizonSystem();
     this.grass = new GrassSystem();
     this.trees = new TreeSystem();
-    this.water = new WaterSystem();
+    this.water = new PhysicalWaterSystem(maxAnisotropy);
     this.geology = new GeologySystem(this.textures);
 
     this.container.add(
@@ -95,8 +96,10 @@ export class NaturalWorldManager {
   public update(
     playerLocalPos: THREE.Vector3,
     cameraPos: THREE.Vector3,
-    _dt: number,
-    qualityPreset: GraphicsQualityPreset = this.activeQuality
+    dt: number,
+    qualityPreset: GraphicsQualityPreset = this.activeQuality,
+    grassDensityScale = 1.0,
+    grassRadiusM = 65
   ): void {
     this.activeQuality = qualityPreset;
 
@@ -114,10 +117,15 @@ export class NaturalWorldManager {
 
     this.terrain.update(cameraPos, maxTerrainRows);
     this.mountains.update(cameraPos);
-    this.water.update(cameraPos);
-    this.grass.update(cameraPos, qualityPreset);
+    this.water.update(cameraPos, dt);
+    this.grass.update(cameraPos, qualityPreset, grassDensityScale, grassRadiusM);
     this.trees.update(cameraPos, qualityPreset);
     this.geology.update(cameraPos, qualityPreset);
+  }
+
+  public setMobileMode(mobile: boolean): void {
+    this.terrain.setMobileMode(mobile);
+    this.trees.setMobileMode(mobile);
   }
 
   public onOriginShift(shift: THREE.Vector3): void {
@@ -172,6 +180,7 @@ export class NaturalWorldManager {
       treeDrawCalls: trStats.drawCalls,
       oceanActive: wStats.oceanActive,
       riverCount: wStats.riverCount,
+      puddleActive: wStats.puddleActive,
       waterDrawCalls: wStats.drawCalls,
       boulderInstances: geoStats.boulderInstances,
       logInstances: geoStats.logInstances,

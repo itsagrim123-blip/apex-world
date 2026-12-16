@@ -296,8 +296,11 @@ export class CameraRig {
       this.tmpDesiredPos.y = minY;
     }
 
-    const posLerp = 1 - Math.exp(-12.5 * safeDt);
+    const posLerp = 1 - Math.exp(-15.5 * safeDt);
     this.currentPos.lerp(this.tmpDesiredPos, posLerp);
+    if (this.currentPos.y < target.position.y + 0.65) {
+      this.currentPos.y = THREE.MathUtils.lerp(this.currentPos.y, target.position.y + 0.95, 0.35);
+    }
 
     // Look ahead toward velocity/apex direction during drift & cornering
     const lookYaw = driftRad * 0.36 - target.steering * 0.07;
@@ -305,7 +308,7 @@ export class CameraRig {
     this.tmpDesiredLook.copy(target.position).addScaledVector(this.tmpLookDir, 10.0);
     this.tmpDesiredLook.y += 0.92 + surfShakeY * 0.35;
 
-    const lookLerp = 1 - Math.exp(-18 * safeDt);
+    const lookLerp = 1 - Math.exp(-16.5 * safeDt);
     this.currentLook.lerp(this.tmpDesiredLook, lookLerp);
 
     this.camera.position.copy(this.currentPos);

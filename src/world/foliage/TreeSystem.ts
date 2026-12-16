@@ -150,6 +150,18 @@ export class TreeSystem {
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpScale = new THREE.Vector3();
   private readonly tmpColor = new THREE.Color();
+  private mobileMode = false;
+
+  public setMobileMode(mobile: boolean): void {
+    if (this.mobileMode === mobile) return;
+    this.mobileMode = mobile;
+    this.lastBandRangeKey = '';
+    for (const pool of this.pools.values()) {
+      if (pool.canopyMesh) {
+        pool.canopyMesh.castShadow = !mobile;
+      }
+    }
+  }
 
   constructor() {
     this.container.name = 'TreeSystem';
@@ -193,10 +205,17 @@ export class TreeSystem {
     const worldOffset = WorldEnvironmentState.uniforms.uWorldOffset.value;
     const camAbsZ = cameraPos.z + worldOffset.z;
 
-    const aheadScale =
-      quality === 'ultra' ? 1.0 : quality === 'high' ? 0.92 : quality === 'balanced' ? 0.78 : 0.62;
+    const aheadScale = this.mobileMode
+      ? 0.56
+      : quality === 'ultra'
+        ? 1.0
+        : quality === 'high'
+          ? 0.92
+          : quality === 'balanced'
+            ? 0.78
+            : 0.62;
     const minBand = Math.floor((camAbsZ - AHEAD_M * aheadScale) / BAND_LENGTH_M);
-    const maxBand = Math.floor((camAbsZ + BEHIND_M) / BAND_LENGTH_M);
+    const maxBand = Math.floor((camAbsZ + (this.mobileMode ? 120 : BEHIND_M)) / BAND_LENGTH_M);
 
     // Dispose bands > 250m behind camera
     for (const [idx, band] of this.bands.entries()) {

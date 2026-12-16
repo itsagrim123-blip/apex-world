@@ -572,7 +572,7 @@ varying float vSignEmit;`
   public getDrawCallCount(): number {
     let calls = 0;
     for (const chunk of this.chunks.values()) {
-      calls += chunk.drawCallCount;
+      if (chunk.group.visible) calls += chunk.drawCallCount;
     }
     const instList = [
       this.cobraInst,
@@ -605,6 +605,14 @@ varying float vSignEmit;`
     return calls;
   }
 
+  private mobileMode = false;
+
+  public setMobileMode(mobile: boolean): void {
+    if (this.mobileMode === mobile) return;
+    this.mobileMode = mobile;
+    this.needsRepack = true;
+  }
+
   public update(cameraAbsZ: number, time?: number, nightFactor?: number): void {
     this.originSync.syncWithEnvironment((residual) => {
       this.instancedRoot.position.sub(residual);
@@ -617,10 +625,10 @@ varying float vSignEmit;`
     const t = time ?? uEnv.uTime.value;
     const night = THREE.MathUtils.clamp(nightFactor ?? uEnv.uNightFactor.value, 0, 1);
 
-    // 1. Stream chunks -250m behind to +1050m ahead
+    // 1. Stream chunks -250m behind to +1050m ahead (+360m on mobile)
     const cameraU = -cameraAbsZ;
-    const minU = cameraU - BEHIND_PRUNE_M;
-    const maxU = cameraU + AHEAD_STREAM_M;
+    const minU = cameraU - (this.mobileMode ? 140 : BEHIND_PRUNE_M);
+    const maxU = cameraU + (this.mobileMode ? 360 : AHEAD_STREAM_M);
 
     const minChunkIdx = Math.floor(minU / HIGHWAY_CHUNK_LENGTH_M);
     const maxChunkIdx = Math.floor(maxU / HIGHWAY_CHUNK_LENGTH_M);
@@ -1026,6 +1034,8 @@ varying float vSignEmit;`
   private isGuardrailNeededAt(sp: WorldRoadSample, side: -1 | 1): boolean {
     if (sp.isTunnel || sp.tunnelBlend > 0.35) return false;
     if (sp.isBridge || sp.bridgeGorgeDepth > 0.25) return true;
+    // Open Golden Cove coastal beach access gap (mirrors RoadSpline.sampleGuardrailContact)
+    if (side > 0 && sp.splineS >= 865 && sp.splineS <= 975) return false;
     if (Math.abs(sp.bankAngleRad) > 0.022) return true;
 
     const biome = getBiomeBlend(sp.absZ, this.tmpBiome);

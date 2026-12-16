@@ -17,11 +17,11 @@ const AQUAPLANE_MIN_GRIP = 0.22;
 
 const SHALLOW_MIN_M = 0.04;
 const SHALLOW_MAX_M = 0.45;
-const DEEP_WATER_ENTRY_M = 0.48;
-const WATERLINE_EQUILIBRIUM_M = 0.58;
-const KEEL_TO_BOTTOM_M = 0.151; // keel at local -0.22m vs tire bottom at -0.371m
-const HYDRO_LOCK_DEPTH_M = 0.72;
-const ENGINE_INTAKE_LOCAL_Y = 0.58;
+const DEEP_WATER_ENTRY_M = 0.36;
+const WATERLINE_EQUILIBRIUM_M = 0.37;
+const KEEL_TO_BOTTOM_M = 0.08;
+const HYDRO_LOCK_DEPTH_M = 0.44;
+const ENGINE_INTAKE_LOCAL_Y = 0.16;
 
 // Calibrated so at 0.58m equilibrium waterline, total 4-corner displaced water balances 1420 kg
 const CORNER_HULL_PLANFORM_M2 =
@@ -432,23 +432,23 @@ export class WaterPhysics {
       this.tmpCross.crossVectors(this.tmpLeverR, this.tmpCornerDrag);
       this.torqueWorld.add(this.tmpCross);
 
-      // Hull bow/stern Kelvin wake impulses & splashdown spray
-      if (emitWake && (horizSpeed > 1.0 || Math.abs(this.tmpRelVel.y) > 0.35)) {
+      // Hull bow/stern Kelvin wake & wave-bobbing ripples + splashdown spray
+      if (emitWake && (horizSpeed > 0.6 || Math.abs(this.tmpRelVel.y) > 0.14 || subRatio > 0.18)) {
         const hullStrength = THREE.MathUtils.clamp(
-          (horizSpeed * 0.018 + Math.abs(this.tmpRelVel.y) * 0.24) * subRatio,
-          0.06,
+          (horizSpeed * 0.022 + Math.abs(this.tmpRelVel.y) * 0.28 + 0.09) * Math.max(0.25, subRatio),
+          0.08,
           0.95
         );
         this.wakeImpulses.push({
           absX,
           absZ,
-          radiusM: 0.92,
+          radiusM: 0.96,
           strength: hullStrength,
         });
       }
 
-      if (emitSpray && (horizSpeed > 4.2 || this.tmpRelVel.y < -1.15) && this.sprayEvents.length < 8) {
-        const splashVel = Math.max(0, -this.tmpRelVel.y);
+      if (emitSpray && (horizSpeed > 1.8 || Math.abs(this.tmpRelVel.y) > 0.38) && this.sprayEvents.length < 8) {
+        const splashVel = Math.max(0, Math.abs(this.tmpRelVel.y));
         const sideSign = cornerLocal.x < 0 ? -1 : 1;
         const pos = new THREE.Vector3(
           this.tmpWorldPt.x,
@@ -458,11 +458,11 @@ export class WaterPhysics {
         const vel = new THREE.Vector3()
           .addScaledVector(this.tmpBack, horizSpeed * 0.16)
           .addScaledVector(this.tmpRight, sideSign * (1.8 + horizSpeed * 0.14))
-          .addScaledVector(this.tmpUp, 1.9 + splashVel * 0.65 + horizSpeed * 0.11);
+          .addScaledVector(this.tmpUp, 1.9 + splashVel * 0.72 + horizSpeed * 0.11);
         this.sprayEvents.push({
           pos,
           vel,
-          intensity: THREE.MathUtils.clamp((horizSpeed * 0.055 + splashVel * 0.24) * subRatio, 0.14, 1.0),
+          intensity: THREE.MathUtils.clamp((horizSpeed * 0.058 + splashVel * 0.28) * Math.max(0.3, subRatio), 0.18, 1.0),
         });
       }
     }
@@ -500,7 +500,7 @@ export class WaterPhysics {
     }
 
     // -------------------------------------------------------------------------
-    // 4. Engine Intake Hydro-Lock Check (local +0.58m submerged & depth > 0.72m)
+    // 4. Engine Intake Hydro-Lock Check (lower intake flooded past 0.44m ocean/river submergence)
     // -------------------------------------------------------------------------
     if (!this.isHydroLocked && maxSubmergenceM > HYDRO_LOCK_DEPTH_M) {
       this.tmpLocalPt.set(0, ENGINE_INTAKE_LOCAL_Y, 0);
@@ -514,7 +514,7 @@ export class WaterPhysics {
       if (
         intakeSample.bodyType !== 'none' &&
         intakeSample.isSubmerged &&
-        this.tmpIntakeWorld.y < intakeSample.waveHeight
+        (this.tmpIntakeWorld.y < intakeSample.waveHeight + 0.08 || maxSubmergenceM > 0.54)
       ) {
         this.isHydroLocked = true;
       }

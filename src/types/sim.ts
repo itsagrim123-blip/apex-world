@@ -253,6 +253,11 @@ export interface TelemetrySnapshot {
   cameraMode: CameraMode;
   isPhotoMode: boolean;
   customModelName: string | null;
+  waterDepthM?: number;
+  aquaplaneFactor?: number;
+  isSubmerged?: boolean;
+  isHydroLocked?: boolean;
+  waterAlert?: string | null;
   modeState?: ModeStateSnapshot;
   customization?: CustomizationConfig;
   inShowroom?: boolean;

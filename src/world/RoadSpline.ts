@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import type { SurfaceType } from '../types/sim';
 import type { SurfaceHit, WorldSurfaceSampler } from '../physics/VehiclePhysics';
-import { getRoadSampleAtZ, type WorldRoadSample } from './WorldQuery';
+import { WorldEnvironmentState } from './WorldEnvironmentState';
+import {
+  getRoadSampleAtZ,
+  getTerrainHeight,
+  type TerrainSample,
+  type WorldRoadSample,
+} from './WorldQuery';
 
 export interface RoadNode {
   index: number;
@@ -58,6 +64,17 @@ export class RoadSpline implements WorldSurfaceSampler {
     isTunnel: false,
     bridgeGorgeDepth: 0,
     tunnelBlend: 0,
+  };
+  private readonly scratchTerrain: TerrainSample = {
+    height: 0,
+    normal: new THREE.Vector3(0, 1, 0),
+    slope: 0,
+    moisture: 0.5,
+    onRoad: false,
+    outsideAsphaltDist: 0,
+    roadY: 0,
+    isBridge: false,
+    isTunnel: false,
   };
 
   constructor() {
@@ -253,6 +270,23 @@ export class RoadSpline implements WorldSurfaceSampler {
       surface = 'rumble_strip';
     }
 
+    // Outside paved road shoulder (unless on an elevated bridge), sample true terrain/beach/seabed height & normal
+    if (absD > halfW + 2.4 && !sample.isBridge) {
+      const worldOff = WorldEnvironmentState.uniforms.uWorldOffset.value;
+      const tSample = getTerrainHeight(worldX + worldOff.x, worldZ + worldOff.z, this.scratchTerrain);
+      return {
+        hit: true,
+        point: new THREE.Vector3(worldX, tSample.height, worldZ),
+        normal: tSample.normal.clone(),
+        surface: 'offroad',
+        roadHalfWidth: halfW,
+        signedLateralOffset: d,
+        splineS: s,
+        inTunnel: sample.isTunnel,
+        roadTangent: sample.tangent,
+      };
+    }
+
     // Surface point directly at lateral offset d along road cross-section
     const clampedD = Math.min(absD, halfW + 3.0) * Math.sign(d);
     const point = sample.pos.clone().addScaledVector(sample.right, clampedD);
@@ -291,12 +325,17 @@ export class RoadSpline implements WorldSurfaceSampler {
     const halfW = sample.halfWidth ?? ROAD_HALF_WIDTH;
     const effectiveLimit = (sample.isTunnel ? halfW + 0.7 : halfW + 2.2) - radialMargin;
 
-    if (Math.abs(d) > effectiveLimit) {
+    // Coastal beach access cove opening (+X right side, s in [865..975]) lets car roll onto beach & into ocean
+    const isBeachAccessGap = d > 0 && s >= 865 && s <= 975 && !sample.isBridge && !sample.isTunnel;
+    const maxOceanExploreRight = 140;
+
+    if ((!isBeachAccessGap && Math.abs(d) > effectiveLimit) || (isBeachAccessGap && d > maxOceanExploreRight)) {
       const sign = Math.sign(d);
+      const limitUsed = isBeachAccessGap ? maxOceanExploreRight : effectiveLimit;
       return {
         collided: true,
         pushNormal: sample.right.clone().multiplyScalar(-sign),
-        penetration: Math.abs(d) - effectiveLimit,
+        penetration: Math.abs(d) - limitUsed,
         roadTangent: sample.tangent,
         splineS: s,
       };

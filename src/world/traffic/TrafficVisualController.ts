@@ -113,10 +113,16 @@ export class TrafficVisualController {
 
   private frameId = 0;
   private frameDt = 1 / 60;
+  private mobileSimplify = false;
   private tireCount = 0;
   private rotorCount = 0;
   private caliperCount = 0;
   private shadowCount = 0;
+
+  public setMobileSimplify(simplify: boolean): void {
+    this.mobileSimplify = simplify;
+    this.lightsFX.setMobileSimplify(simplify);
+  }
 
   // Scratch math objects (zero allocations per frame)
   private readonly unitScale = new THREE.Vector3(1, 1, 1);
@@ -458,10 +464,10 @@ export class TrafficVisualController {
     batch.bodyPaintInst.setMatrixAt(cIdx, this.tmpSprungWorldMat);
     batch.bodyPaintInst.setColorAt(cIdx, this.tmpColor);
 
-    if (batch.hasTrimGeo) batch.trimInst.setMatrixAt(cIdx, this.tmpSprungWorldMat);
+    if (!this.mobileSimplify && batch.hasTrimGeo) batch.trimInst.setMatrixAt(cIdx, this.tmpSprungWorldMat);
     if (batch.hasGlassGeo) batch.glassInst.setMatrixAt(cIdx, this.tmpSprungWorldMat);
-    if (batch.hasChromeGeo) batch.chromeInst.setMatrixAt(cIdx, this.tmpSprungWorldMat);
-    if (batch.hasLensGeo) batch.lensCoverInst.setMatrixAt(cIdx, this.tmpSprungWorldMat);
+    if (!this.mobileSimplify && batch.hasChromeGeo) batch.chromeInst.setMatrixAt(cIdx, this.tmpSprungWorldMat);
+    if (!this.mobileSimplify && batch.hasLensGeo) batch.lensCoverInst.setMatrixAt(cIdx, this.tmpSprungWorldMat);
 
     batch.count++;
 
@@ -496,19 +502,20 @@ export class TrafficVisualController {
         this.tireInst.setMatrixAt(this.tireCount++, this.tmpPartMat);
       }
 
-      const rimIm = this.rimInsts.get(wm.rimStyle);
-      const rimCount = this.rimCounts.get(wm.rimStyle) ?? 0;
+      const activeRimStyle = this.mobileSimplify ? 'forged_10' : wm.rimStyle;
+      const rimIm = this.rimInsts.get(activeRimStyle);
+      const rimCount = this.rimCounts.get(activeRimStyle) ?? 0;
       if (rimIm && rimCount < this.maxWheels) {
         rimIm.setMatrixAt(rimCount, this.tmpPartMat);
-        this.rimCounts.set(wm.rimStyle, rimCount + 1);
+        this.rimCounts.set(activeRimStyle, rimCount + 1);
       }
 
-      if (this.rotorCount < this.maxWheels) {
+      if (!this.mobileSimplify && this.rotorCount < this.maxWheels) {
         this.rotorInst.setMatrixAt(this.rotorCount++, this.tmpPartMat);
       }
 
       // Stationary Steer-Only matrix for painted brake caliper (NEVER spins with wheelSpin!)
-      if (this.caliperCount < this.maxWheels) {
+      if (!this.mobileSimplify && this.caliperCount < this.maxWheels) {
         this.tmpPartMat.compose(this.tmpPos, this.tmpYawQuat, this.tmpScale).premultiply(this.tmpRoadMat);
         this.caliperInst.setMatrixAt(this.caliperCount, this.tmpPartMat);
         this.tmpColor.setHex(wm.caliperColorHex);
@@ -535,10 +542,10 @@ export class TrafficVisualController {
     for (const batch of this.classBatches.values()) {
       const cnt = batch.count;
       this.commitPool(batch.bodyPaintInst, cnt);
-      this.commitPool(batch.trimInst, batch.hasTrimGeo ? cnt : 0);
+      this.commitPool(batch.trimInst, !this.mobileSimplify && batch.hasTrimGeo ? cnt : 0);
       this.commitPool(batch.glassInst, batch.hasGlassGeo ? cnt : 0);
-      this.commitPool(batch.chromeInst, batch.hasChromeGeo ? cnt : 0);
-      this.commitPool(batch.lensCoverInst, batch.hasLensGeo ? cnt : 0);
+      this.commitPool(batch.chromeInst, !this.mobileSimplify && batch.hasChromeGeo ? cnt : 0);
+      this.commitPool(batch.lensCoverInst, !this.mobileSimplify && batch.hasLensGeo ? cnt : 0);
     }
 
     this.commitPool(this.tireInst, this.tireCount);

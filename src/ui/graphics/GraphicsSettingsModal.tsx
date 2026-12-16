@@ -7,10 +7,18 @@ import {
   Monitor,
   RotateCcw,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Sun,
   X,
 } from 'lucide-react';
+import {
+  deviceProfileManager,
+  TIER_BUDGETS,
+  useDeviceProfile,
+  type GraphicsTier,
+  type MobileHudOverride,
+} from '../../engine/DeviceProfile';
 import {
   COLOR_LUT_LABELS,
   GRAPHICS_PRESET_DEFAULTS,
@@ -75,6 +83,20 @@ const LUT_OPTIONS: Array<{
     desc: 'High clarity & neutral daylight punch',
     swatch: 'linear-gradient(90deg, #111827, #38bdf8, #ffffff)',
   },
+];
+
+const DEVICE_TIER_OPTIONS: Array<{ id: GraphicsTier; label: string; hint: string }> = [
+  { id: 'auto', label: 'Auto', hint: 'Hardware Detect' },
+  { id: 'ultra', label: 'Ultra', hint: 'DPR<=2 · Full' },
+  { id: 'high', label: 'High', hint: 'DPR<=2 · 2K' },
+  { id: 'mobile_balanced', label: 'Mobile Bal.', hint: 'DPR<=1.5 · 1K' },
+  { id: 'battery_saver', label: 'Battery Saver', hint: '1x · Direct' },
+];
+
+const MOBILE_HUD_OPTIONS: Array<{ id: MobileHudOverride; label: string }> = [
+  { id: 'auto', label: 'Auto Detect' },
+  { id: 'on', label: 'Mobile HUD' },
+  { id: 'off', label: 'Desktop HUD' },
 ];
 
 const SHADOW_RESOLUTIONS: ShadowResolution[] = [1024, 2048, 4096];
@@ -147,6 +169,8 @@ export const GraphicsSettingsModal: React.FC<GraphicsSettingsModalProps> = ({
   onResetOverrides,
   onClose,
 }) => {
+  const deviceProfile = useDeviceProfile();
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -361,6 +385,100 @@ export const GraphicsSettingsModal: React.FC<GraphicsSettingsModalProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Device Tier, Mobile Controls & Telemetry Pill */}
+        <section
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+            padding: '10px 12px',
+            borderRadius: 14,
+            background: 'rgba(255,255,255,0.03)',
+            border: '1px solid rgba(255,255,255,0.09)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <span
+              style={{
+                fontSize: 10,
+                letterSpacing: '0.14em',
+                color: '#94a3b8',
+                fontWeight: 700,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              <Smartphone size={11} /> DEVICE PROFILE & MOBILE CONTROLS
+            </span>
+            <span style={{ fontSize: 10, color: '#22d3ee', fontWeight: 700 }}>
+              Active: {deviceProfile.budget.label} ({deviceProfile.effectiveMaxDpr.toFixed(1)}x DPR cap)
+            </span>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 6 }}>
+            {DEVICE_TIER_OPTIONS.map((t) => {
+              const selected = deviceProfile.selectedTier === t.id;
+              return (
+                <button
+                  key={t.id}
+                  onClick={() => {
+                    deviceProfileManager.setTier(t.id);
+                    const nextSnap = deviceProfileManager.getSnapshot();
+                    const mapped = TIER_BUDGETS[nextSnap.resolvedTier].mappedGraphicsPreset;
+                    handlePresetClick(mapped);
+                  }}
+                  style={{
+                    textAlign: 'left',
+                    padding: '7px 8px',
+                    borderRadius: 10,
+                    border: selected
+                      ? '1px solid rgba(34, 211, 238, 0.75)'
+                      : '1px solid rgba(255,255,255,0.1)',
+                    background: selected
+                      ? 'rgba(34, 211, 238, 0.14)'
+                      : 'rgba(255,255,255,0.03)',
+                    color: '#f8fafc',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <div style={{ fontSize: 11, fontWeight: 700 }}>{t.label}</div>
+                  <div style={{ fontSize: 9, color: '#94a3b8', marginTop: 1 }}>{t.hint}</div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {MOBILE_HUD_OPTIONS.map((m) => (
+                <button
+                  key={m.id}
+                  className={`hud-pill ${deviceProfile.mobileHudOverride === m.id ? 'active' : ''}`}
+                  onClick={() => deviceProfileManager.setMobileHudOverride(m.id)}
+                  style={{ padding: '4px 10px', fontSize: 10.5 }}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            <button
+              className={`hud-pill ${deviceProfile.showTelemetryPill ? 'active' : ''}`}
+              onClick={() => deviceProfileManager.setShowTelemetryPill(!deviceProfile.showTelemetryPill)}
+              style={{ padding: '4px 10px', fontSize: 10.5 }}
+            >
+              Perf Pill: {deviceProfile.showTelemetryPill ? 'SHOWN' : 'HIDDEN'}
+            </button>
+          </div>
+        </section>
 
         {/* Quality Presets */}
         <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>

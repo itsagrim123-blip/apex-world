@@ -1,4 +1,10 @@
 import * as THREE from 'three';
+import {
+  enforceWheelSuspensionBounds,
+  fixPlayerCarMesh,
+  type WheelSuspensionBoundsResult,
+} from '../engine/car/CarMeshFixer';
+import { RendererOptimizer } from '../engine/RendererOptimizer';
 import type { ProceduralTextureSet } from '../engine/ProceduralTextures';
 import {
   createHeadlightConeGeometry,
@@ -626,6 +632,7 @@ function createWheelAssembly(
       defaultRimGroup.add(spokePivot);
     }
   }
+  RendererOptimizer.mergeStaticGroup(defaultRimGroup, (geo) => disposables.geos.push(geo));
 
   // Cross-drilled vented brake rotor (with dynamic emissive heat glow!)
   const rotorMat = new THREE.MeshStandardMaterial({
@@ -1154,6 +1161,7 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
 
   // 8. Active Rear Wing (Swan-neck pylons + cambered airfoil wrapped in factoryWingGroup)
   const factoryWingGroup = new THREE.Group();
+  factoryWingGroup.userData.noBatch = true;
   proceduralBodyGroup.add(factoryWingGroup);
   const pylonGeo = trackGeo(new THREE.BoxGeometry(0.032, 0.29, 0.18));
   for (const s of [-1, 1]) {
@@ -1217,12 +1225,14 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
     })
   );
   const dashScreen = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.28, 0.11)), dashScreenMat);
+  dashScreen.userData.noBatch = true;
   dashScreen.position.set(-0.31, 0.72, -0.57);
   dashScreen.rotation.x = -0.14;
   cockpitGroup.add(dashScreen);
 
   // Rotating steering wheel
   const steeringPivot = new THREE.Group();
+  steeringPivot.userData.noBatch = true;
   steeringPivot.position.set(-0.31, 0.68, -0.37);
   steeringPivot.rotation.x = -0.24;
   cockpitGroup.add(steeringPivot);
@@ -1284,6 +1294,7 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
 
   for (const s of [-1, 1]) {
     const hlGroup = new THREE.Group();
+    hlGroup.userData.noBatch = true;
     // Recessed & pitched flush along the sloping front fender contour
     hlGroup.position.set(s * 0.66, 0.365, -1.94);
     hlGroup.rotation.y = s * -0.24;
@@ -1342,12 +1353,14 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
     coneMesh.rotation.x = -0.035; // Pitch subtly downward toward road plane
     coneMesh.rotation.y = s * -0.02;
     coneMesh.visible = false;
+    coneMesh.userData.noBatch = true;
     proceduralBodyGroup.add(coneMesh);
     coneMesh.name = 'volumetricHeadlightCone';
   }
 
   // 11. Layered 3D Sculpted Tail-Light Blades + Center F1 Beacon + Rear Ground Brake Glow
   const tailBar = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.72, 0.026, 0.04)), tailMat);
+  tailBar.userData.noBatch = true;
   tailBar.position.set(0, 0.675, 2.185);
   proceduralBodyGroup.add(tailBar);
 
@@ -1361,17 +1374,20 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
     // 3 stacked layered 3D glowing crimson tail-light blades per side
     for (let layer = 0; layer < 3; layer++) {
       const blade = new THREE.Mesh(tailBladeGeo, brakeMat);
+      blade.userData.noBatch = true;
       blade.position.set(s * (0.66 + layer * 0.03), 0.648 + layer * 0.026, 2.192 + layer * 0.004);
       blade.rotation.z = s * (-0.08 + layer * 0.04);
       proceduralBodyGroup.add(blade);
     }
 
     const tailCover = new THREE.Mesh(tailHousingGeo, tintedLensMat);
+    tailCover.userData.noBatch = true;
     tailCover.position.set(s * 0.70, 0.675, 2.185);
     proceduralBodyGroup.add(tailCover);
   }
 
   const centerBrake = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.10, 0.05, 0.045)), brakeMat);
+  centerBrake.userData.noBatch = true;
   centerBrake.position.set(0, 0.44, 2.19);
   proceduralBodyGroup.add(centerBrake);
 
@@ -1434,6 +1450,7 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
     tipGroup.add(outerTip, innerBore, bevelRing);
 
     const flame = createExhaustFlameMesh();
+    flame.mesh.userData.noBatch = true;
     flame.mesh.position.set(ex, 0.38, 2.21);
     proceduralBodyGroup.add(flame.mesh);
     trackGeo(flame.geometry);
@@ -1543,7 +1560,24 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
     paintMat.needsUpdate = true;
   };
 
+  RendererOptimizer.mergeStaticGroup(proceduralBodyGroup, (geo) => disposables.geos.push(geo));
+
   const tmpGlowColor = new THREE.Color();
+  const carFixReport = fixPlayerCarMesh(root, {
+    isCustomGlb: false,
+    wheelRigs: wheelRigs.map((wr) => ({
+      pivot: wr.steerGroup,
+      wheelGroup: wr.spinGroup,
+      restY: wr.steerGroup.position.y,
+      isFront: wr.isFront,
+      radius: wr.radius,
+    })),
+  });
+  const tmpCompRaw = [0, 0, 0, 0];
+  const tmpSuspensionBounds: WheelSuspensionBoundsResult = {
+    steerRad: 0,
+    compressions: [0, 0, 0, 0],
+  };
 
   return {
     root,
@@ -1612,12 +1646,21 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
       // Steering wheel rotation inside cockpit
       steeringPivot.rotation.z = -steering * 2.1;
 
-      // Update 4 wheel assemblies & glowing brake rotors
+      // Update 4 wheel assemblies & glowing brake rotors with fender clearance clamp relative to static rest
+      const REST_HUB_Y = -0.026;
+      const rawFrontSteer = Math.abs(wheels[0].steerAngleRad) >= Math.abs(wheels[1].steerAngleRad)
+        ? wheels[0].steerAngleRad
+        : wheels[1].steerAngleRad;
+      for (let i = 0; i < 4; i++) tmpCompRaw[i] = wheels[i].hubOffsetY - REST_HUB_Y;
+      enforceWheelSuspensionBounds(rawFrontSteer, tmpCompRaw, 0.085, 0.055, 0.56, tmpSuspensionBounds);
+
       for (let i = 0; i < 4; i++) {
         const w = wheels[i];
         const rig = wheelRigs[i];
-        rig.steerGroup.position.y = w.hubOffsetY;
-        rig.steerGroup.rotation.y = -w.steerAngleRad;
+        rig.steerGroup.position.y = REST_HUB_Y + tmpSuspensionBounds.compressions[i];
+        rig.steerGroup.rotation.y = rig.isFront
+          ? -THREE.MathUtils.clamp(w.steerAngleRad, -0.56, 0.56)
+          : -w.steerAngleRad;
         rig.spinGroup.rotation.x = w.spinAngle;
 
         // Glow brake discs fiery orange-red above ~340C -> 880C
@@ -1693,6 +1736,7 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
       }
     },
     dispose: () => {
+      carFixReport.dispose();
       dashTex.dispose();
       for (const g of disposables.geos) g.dispose();
       for (const m of disposables.mats) m.dispose();

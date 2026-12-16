@@ -65,6 +65,7 @@ export class BuiltWorldManager {
     });
     this.landmarksSystem = new LandmarksSystem();
     this.ambientSystem = new AmbientLifeSystem();
+    this.ambientSystem.setMicroLifeDelegated(true);
 
     this.container.add(
       this.roadSystem.container,

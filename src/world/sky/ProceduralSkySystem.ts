@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { tuneCarShadowLight } from '../../engine/car/CarMeshFixer';
 import type { TimeOfDayPreset } from '../../types/sim';
 import { WorldEnvironmentState } from '../WorldEnvironmentState';
 import type { BiomeWeights } from '../WorldQuery';
@@ -285,6 +286,7 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform float uMieStrength;
   uniform float uRainFactor;
   uniform float uStarOpacity;
+  uniform float uDisableFlatClouds;
 
   varying vec3 vRayDir;
 
@@ -480,7 +482,7 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     float totalCloudAlpha = 0.0;
     vec3 cloudAccumColor = vec3(0.0);
 
-    if (dir.y > 0.004) {
+    if (uDisableFlatClouds < 0.5 && dir.y > 0.004) {
       vec2 worldCamXZ = cameraPosition.xz + uWorldOffset.xz;
       vec2 windScroll = uWindDirection * uTime * (0.016 + uWindSpeed * 0.028);
       float horizonFade = smoothstep(0.004, 0.14, dir.y);
@@ -581,6 +583,7 @@ export class ProceduralSkySystem {
   private probeCooldown = 0;
   private lastProbeKey = '';
   private shadowFrustumHalf = 44;
+  private useExternalEnvProbe = false;
 
   private readonly tmpSnapTarget = new THREE.Vector3();
   private readonly tmpLightDir = new THREE.Vector3();
@@ -617,6 +620,7 @@ export class ProceduralSkySystem {
         uMieStrength: { value: 1.05 },
         uRainFactor: { value: 0.0 },
         uStarOpacity: { value: 0.0 },
+        uDisableFlatClouds: { value: 1.0 },
       },
       vertexShader: SKY_VERTEX_SHADER,
       fragmentShader: SKY_FRAGMENT_SHADER,
@@ -637,9 +641,10 @@ export class ProceduralSkySystem {
     this.sunLight.shadow.camera.right = this.shadowFrustumHalf;
     this.sunLight.shadow.camera.top = this.shadowFrustumHalf;
     this.sunLight.shadow.camera.bottom = -this.shadowFrustumHalf;
-    this.sunLight.shadow.bias = -0.00025;
+    this.sunLight.shadow.bias = -0.0004;
     this.sunLight.shadow.normalBias = 0.025;
     this.sunLight.shadow.radius = 2.0;
+    tuneCarShadowLight(this.sunLight);
     this.container.add(this.sunLight);
     this.container.add(this.sunLight.target);
 
@@ -672,6 +677,7 @@ export class ProceduralSkySystem {
         uMieStrength: this.skyMat.uniforms.uMieStrength,
         uRainFactor: this.skyMat.uniforms.uRainFactor,
         uStarOpacity: this.skyMat.uniforms.uStarOpacity,
+        uDisableFlatClouds: { value: 0.0 },
       },
       vertexShader: SKY_VERTEX_SHADER,
       fragmentShader: SKY_FRAGMENT_SHADER,
@@ -689,6 +695,15 @@ export class ProceduralSkySystem {
     if (this.scene) {
       this.scene.fog = this.fog;
     }
+  }
+
+  public setExternalEnvironmentProbe(external: boolean, disableFlatSkyClouds = true): void {
+    this.useExternalEnvProbe = external;
+    this.skyMat.uniforms.uDisableFlatClouds.value = disableFlatSkyClouds ? 1.0 : 0.0;
+  }
+
+  public getEnvironmentProbeScene(): THREE.Scene {
+    return this.iblScene;
   }
 
   public getEnvironmentTexture(): THREE.Texture | null {
@@ -767,16 +782,29 @@ export class ProceduralSkySystem {
       .copy(this.hemiLight.groundColor)
       .multiplyScalar(0.45 * (1 - state.nightFactor * 0.5));
 
-    // Track preset/weather change to trigger PMREM probe update
-    this.probeCooldown = Math.max(0, this.probeCooldown - Math.max(0, dt));
-    const probeKey = `${preset}|${Math.round(rain * 5)}|${biomeWeights.primaryId}`;
-    if (this.renderer && (probeKey !== this.lastProbeKey || this.envRenderTarget === null)) {
-      if (this.probeCooldown <= 0 || this.envRenderTarget === null) {
-        this.lastProbeKey = probeKey;
-        this.updateEnvironmentProbe(this.renderer, true);
+    if (!this.useExternalEnvProbe) {
+      // Track preset/weather change to trigger PMREM probe update
+      this.probeCooldown = Math.max(0, this.probeCooldown - Math.max(0, dt));
+      const probeKey = `${preset}|${Math.round(rain * 5)}|${biomeWeights.primaryId}`;
+      if (this.renderer && (probeKey !== this.lastProbeKey || this.envRenderTarget === null)) {
+        if (this.probeCooldown <= 0 || this.envRenderTarget === null) {
+          this.lastProbeKey = probeKey;
+          this.updateEnvironmentProbe(this.renderer, true);
+        }
+      } else if (this.renderer && this.probeCooldown <= 0) {
+        this.updateEnvironmentProbe(this.renderer, false);
       }
-    } else if (this.renderer && this.probeCooldown <= 0) {
-      this.updateEnvironmentProbe(this.renderer, false);
+    } else {
+      // Update 360 IBL ground/sky intensity cleanly while external CloudEnvironmentProbe owns capture
+      if (this.scene) {
+        const night = WorldEnvironmentState.uniforms.uNightFactor.value;
+        const r = this.skyMat.uniforms.uRainFactor.value as number;
+        this.scene.environmentIntensity = THREE.MathUtils.lerp(
+          1.15,
+          0.72,
+          r * 0.45 + night * 0.35
+        );
+      }
     }
 
     return state;

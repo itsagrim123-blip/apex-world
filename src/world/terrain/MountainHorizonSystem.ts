@@ -177,6 +177,13 @@ const MOUNTAIN_VERTEX_SHADER = /* glsl */ `
 `;
 
 const MOUNTAIN_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uTime;
+  uniform vec2 uWindDirection;
+  uniform float uWindSpeed;
+  uniform float uCloudCoverage;
+  uniform float uCloudDensity;
+  uniform float uCloudAltitudeMin;
+  uniform float uCloudAltitudeMax;
   uniform vec3 uSunDirection;
   uniform vec3 uSunColor;
   uniform vec3 uSkyZenithColor;
@@ -213,6 +220,25 @@ const MOUNTAIN_FRAGMENT_SHADER = /* glsl */ `
     return pow(max(c, vec3(0.0)), vec3(2.2));
   }
 
+  float fFbm3(vec2 p) {
+    return fNoise(p) * 0.57 + fNoise(p * 2.03 + vec2(13.7, -9.2)) * 0.29 + fNoise(p * 4.11 + vec2(-5.1, 17.3)) * 0.14;
+  }
+
+  float mtnCloudTrans(vec2 absXZ, vec3 L) {
+    if (uCloudCoverage <= 0.03 || uNightFactor >= 0.92) return 1.0;
+    float midAlt = 0.5 * (uCloudAltitudeMin + uCloudAltitudeMax);
+    float invSunY = 1.0 / max(0.18, abs(L.y));
+    vec2 hitXZ = absXZ + L.xz * invSunY * midAlt;
+    float advect = uTime * (22.0 + uWindSpeed * 42.0);
+    vec2 sampleXZ = (hitXZ - uWindDirection * advect) * 0.00052;
+    float weatherMap = fFbm3(sampleXZ);
+    float anvilCell = fFbm3(sampleXZ * 2.15 + vec2(uTime * 0.012, -uTime * 0.009));
+    float rawCloud = weatherMap * 0.72 + anvilCell * 0.28;
+    float threshold = 1.0 - clamp(uCloudCoverage, 0.05, 0.96) * 0.88;
+    float cov = clamp(smoothstep(threshold - 0.14, threshold + 0.22, rawCloud) * uCloudDensity, 0.0, 1.0);
+    return 1.0 - cov * 0.58 * (1.0 - smoothstep(0.45, 0.92, uNightFactor));
+  }
+
   void main() {
     // Discard below ocean plane when coastal ocean gap dips far down
     if (vAbsWorldPos.y < -95.0) discard;
@@ -242,8 +268,9 @@ const MOUNTAIN_FRAGMENT_SHADER = /* glsl */ `
       metroCol * vBiomeW.z +
       desertCol * vBiomeW.w;
 
-    // Atmospheric directional + hemisphere sky lighting
-    vec3 directLit = uSunColor * nDotL * (1.0 - uNightFactor * 0.82) * 1.15;
+    // Atmospheric directional (with moving cloud shadow modulation) + hemisphere sky lighting
+    float cloudTrans = mtnCloudTrans(vAbsWorldPos.xz, L);
+    vec3 directLit = uSunColor * nDotL * cloudTrans * (1.0 - uNightFactor * 0.82) * 1.15;
     vec3 shadowFill = mix(uSkyZenithColor * 0.45, uSkyHorizonColor * 0.38, 0.5 + 0.5 * N.y);
     shadowFill *= mix(1.0, 0.26, uNightFactor);
     vec3 litCol = baseAlbedo * (directLit + shadowFill);
@@ -329,7 +356,14 @@ export class MountainHorizonSystem {
         depthWrite: true,
         fog: false,
         uniforms: {
+          uTime: WorldEnvironmentState.uniforms.uTime,
           uWorldOffset: WorldEnvironmentState.uniforms.uWorldOffset,
+          uWindDirection: WorldEnvironmentState.uniforms.uWindDirection,
+          uWindSpeed: WorldEnvironmentState.uniforms.uWindSpeed,
+          uCloudCoverage: WorldEnvironmentState.uniforms.uCloudCoverage,
+          uCloudDensity: WorldEnvironmentState.uniforms.uCloudDensity,
+          uCloudAltitudeMin: WorldEnvironmentState.uniforms.uCloudAltitudeMin,
+          uCloudAltitudeMax: WorldEnvironmentState.uniforms.uCloudAltitudeMax,
           uSunDirection: WorldEnvironmentState.uniforms.uSunDirection,
           uSunColor: WorldEnvironmentState.uniforms.uSunColor,
           uSkyZenithColor: WorldEnvironmentState.uniforms.uSkyZenithColor,

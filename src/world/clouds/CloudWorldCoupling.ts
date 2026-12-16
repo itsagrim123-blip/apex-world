@@ -125,10 +125,7 @@ export function injectCloudShadowShader(
       ensureFragmentUniform(shader.fragmentShader, 'uniform float uNightFactor;', 'uNightFactor') +
       ensureFragmentUniform(shader.fragmentShader, 'uniform float uCloudShadowStrength;', 'uCloudShadowStrength');
 
-    shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <common>',
-      /* glsl */ `
-      #include <common>
+    const shadowFragBlock = /* glsl */ `
       ${fragUniformHeader}
       varying vec3 vCloudShadowWorldPos;
 
@@ -178,8 +175,25 @@ export function injectCloudShadowShader(
         float atten = clamp(cloudCov * 0.62 * uCloudShadowStrength * dayMask, 0.0, 0.88);
         return 1.0 - atten;
       }
-      `
-    );
+    `;
+
+    // Inject strictly AFTER all #include <common> uniforms (e.g. WetAsphaltShader's uniform float uTime)
+    if (shader.fragmentShader.includes('#include <lights_pars_begin>')) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <lights_pars_begin>',
+        `${shadowFragBlock}\n#include <lights_pars_begin>`
+      );
+    } else if (shader.fragmentShader.includes('#include <clipping_planes_pars_fragment>')) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <clipping_planes_pars_fragment>',
+        `${shadowFragBlock}\n#include <clipping_planes_pars_fragment>`
+      );
+    } else {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <common>',
+        `#include <common>\n${shadowFragBlock}`
+      );
+    }
 
     const lightsBeginChunk = THREE.ShaderChunk.lights_fragment_begin;
     const dirCall = 'getDirectionalLightInfo( directionalLight, directLight );';

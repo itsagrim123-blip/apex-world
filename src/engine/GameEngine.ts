@@ -57,7 +57,17 @@ import {
   setActiveBuildSlot,
 } from './customization/ModularKitSystem';
 import { ModeManager } from '../modes/ModeManager';
-import { InputManager } from '../physics/InputManager';
+import { InputManager, type ControlInputs, type InputAction } from '../physics/InputManager';
+import { SurfaceReactionFX } from './vfx/SurfaceReactionFX';
+import { LivingWorldDirector } from '../world/ambient/LivingWorldDirector';
+import { RoadEventsSystem } from '../world/ambient/RoadEventsSystem';
+import { chunkMemoryPool } from '../world/ChunkMemoryPool';
+import {
+  getDeviceProfile,
+  type DeviceProfileSnapshot,
+  type TierBudget,
+} from './DeviceProfile';
+import { RendererOptimizer } from './RendererOptimizer';
 import { VehiclePhysics } from '../physics/VehiclePhysics';
 import { createSupercarVisuals, type SupercarVisuals } from '../vehicle/SupercarBuilder';
 import { loadCustomGlbCar, type LoadedCustomCar } from '../vehicle/CustomGlbLoader';
@@ -67,6 +77,10 @@ import { NaturalWorldManager } from '../world/terrain/NaturalWorldManager';
 import { BuiltWorldManager } from '../world/road/BuiltWorldManager';
 import { NPCTrafficSystem } from '../world/traffic/NPCTrafficSystem';
 import { RainSystem } from '../world/RainSystem';
+import { VolumetricCloudSystem } from '../world/clouds/VolumetricCloudSystem';
+import { CloudEnvironmentProbe } from '../world/clouds/CloudWorldCoupling';
+import { InteractiveWaveSim, type WaveImpulse } from '../world/water/InteractiveWaveSim';
+import type { WaterSprayEvent } from '../physics/WaterPhysics';
 import { WorldEnvironmentState } from '../world/WorldEnvironmentState';
 import { getBiomeBlend, type BiomeWeights } from '../world/WorldQuery';
 import { sampleBiomeBlend } from '../world/Biomes';
@@ -85,6 +99,11 @@ export class GameEngine {
   private readonly planarReflection: PlanarReflectionPass;
   private readonly tireSpray: TireSpraySystem;
   private readonly volumetric: VolumetricAtmosphere;
+  private readonly clouds: VolumetricCloudSystem;
+  private readonly cloudProbe: CloudEnvironmentProbe;
+  private readonly interactiveWaves: InteractiveWaveSim;
+  private readonly frameWaveImpulses: WaveImpulse[] = [];
+  private readonly frameWaterSpray: WaterSprayEvent[] = [];
   private reflectionHideObjs: THREE.Object3D[] = [];
   private readonly studioSunColor = new THREE.Color('#e2ecff');
   private readonly floatingOrigin = new FloatingOrigin(1000);
@@ -97,6 +116,32 @@ export class GameEngine {
   private readonly builtWorld: BuiltWorldManager;
   private readonly traffic = new NPCTrafficSystem(28);
   private readonly rain: RainSystem;
+  private readonly livingWorld: LivingWorldDirector;
+  private readonly roadEvents: RoadEventsSystem;
+  private readonly surfaceReactionFX: SurfaceReactionFX;
+  private readonly rendererOptimizer: RendererOptimizer;
+  private readonly cullRoots: THREE.Object3D[] = [];
+  private isRunningWanted = false;
+  private readonly unregisterVisibilityCbs: () => void;
+
+  // Zero-allocation per-frame scratch math
+  private readonly tmpFwd = new THREE.Vector3();
+  private readonly tmpRight = new THREE.Vector3();
+  private readonly tmpRel = new THREE.Vector3();
+  private readonly tmpAbsCarPos = new THREE.Vector3();
+  private readonly tmpEulerCar = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly tmpDrawSize = new THREE.Vector2();
+  private readonly tmpWheelWorldPositions: [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3] = [
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+  ];
+  private readonly tmpWheelOffroad: [boolean, boolean, boolean, boolean] = [false, false, false, false];
+  private lastScrapeIntensity = 0;
+  private hasScrapeContact = false;
+  private readonly lastScrapeContact = new THREE.Vector3();
+  private readonly lastScrapeNormal = new THREE.Vector3();
   private readonly tmpWorldBiome: BiomeWeights = {
     coastal: 1,
     alpine: 0,
@@ -216,6 +261,22 @@ export class GameEngine {
       this.graphicsSettings
     );
     this.sky = new SkyAtmosphere(this.renderer, this.scene);
+    this.sky.procedural.setExternalEnvironmentProbe(true, true);
+    this.clouds = new VolumetricCloudSystem({
+      initialWidth: container.clientWidth || window.innerWidth,
+      initialHeight: container.clientHeight || window.innerHeight,
+      maxSteps: 40,
+    });
+    this.scene.add(this.clouds.cloudCompositeMesh);
+    this.cloudProbe = new CloudEnvironmentProbe({
+      intervalSec: 0.4,
+      size: 128,
+      far: 3000,
+    });
+    this.interactiveWaves = new InteractiveWaveSim(this.renderer, {
+      domainSizeM: 64,
+      resolution: 128,
+    });
     this.planarReflection = new PlanarReflectionPass({
       resolutionScale: 0.5,
       initialWidth: container.clientWidth || window.innerWidth,
@@ -227,9 +288,47 @@ export class GameEngine {
     // World & Vehicle Assemblies
     this.naturalWorld = new NaturalWorldManager(maxAniso);
     this.builtWorld = new BuiltWorldManager(maxAniso);
+    this.livingWorld = new LivingWorldDirector();
+    this.roadEvents = new RoadEventsSystem();
+    this.surfaceReactionFX = new SurfaceReactionFX();
     this.scene.add(this.naturalWorld.container);
     this.scene.add(this.builtWorld.container);
+    this.scene.add(this.livingWorld.container);
+    this.scene.add(this.roadEvents.container);
+    this.scene.add(this.surfaceReactionFX.container);
     this.scene.add(this.traffic.container);
+
+    this.cullRoots.push(
+      this.naturalWorld.terrain.container,
+      this.naturalWorld.geology.container,
+      this.naturalWorld.trees.container,
+      this.builtWorld.roadSystem.container,
+      this.builtWorld.landmarksSystem.container
+    );
+
+    this.rendererOptimizer = new RendererOptimizer(
+      this.renderer,
+      this.scene,
+      this.cameraRig.camera,
+      {
+        sunLight: this.sky.sunLight,
+        userRenderScale: this.graphicsSettings.renderScale,
+        onBudgetChanged: (budget, snap) => this.applyTierBudgetToSubsystems(budget, snap),
+      }
+    );
+    this.unregisterVisibilityCbs = this.rendererOptimizer.registerVisibilityCallbacks(
+      () => {
+        if (this.rafId) {
+          cancelAnimationFrame(this.rafId);
+          this.rafId = 0;
+        }
+      },
+      () => {
+        if (this.isRunningWanted && !this.rafId) {
+          this.start();
+        }
+      }
+    );
 
     this.savedBuilds = loadSavedCarBuilds();
     this.activeBuildSlot = getActiveBuildSlot();
@@ -300,7 +399,11 @@ export class GameEngine {
         this.spline.onOriginShift(shift);
         this.naturalWorld.onOriginShift(shift);
         this.builtWorld.onOriginShift(shift);
+        this.livingWorld.onOriginShift(shift);
+        this.roadEvents.onOriginShift(shift);
+        this.surfaceReactionFX.onOriginShift(shift);
         this.sky.onOriginShift(shift);
+        this.clouds.onOriginShift(shift);
         this.traffic.onOriginShift(shift);
         this.modeManager.shiftOrigin(shift);
         this.vfx.onOriginShift(shift);
@@ -312,6 +415,8 @@ export class GameEngine {
     });
 
     // Place player on spline start & build initial chunks
+    const initProfile = getDeviceProfile();
+    this.applyTierBudgetToSubsystems(initProfile.budget, initProfile);
     this.spawnCarAtSplineS(30);
     this.modeState = this.modeManager.startMode('freeroam', this.physics.splineS, this.spline);
     this.syncSkyAndWorldUniforms(1.0);
@@ -319,13 +424,24 @@ export class GameEngine {
       this.physics.position,
       this.cameraRig.camera.position,
       0.016,
-      this.graphicsSettings.preset
+      this.graphicsSettings.preset,
+      initProfile.budget.grassDensityScale,
+      initProfile.budget.grassRadiusM
     );
     this.builtWorld.update(
       0.016,
       this.cameraRig.camera.position,
       this.worldSettings.weather === 'rain' ? this.worldSettings.rainIntensity : 0,
       0
+    );
+    this.roadEvents.update(
+      0.016,
+      this.physics.splineS,
+      this.tmpAbsCarPos.copy(this.physics.position).add(WorldEnvironmentState.uniforms.uWorldOffset.value),
+      this.physics.velocity,
+      0,
+      WorldEnvironmentState.uniforms.uWorldOffset.value,
+      this.sky.getNightFactor()
     );
     this.traffic.resetAround(this.physics.splineS);
     this.registerDebugApi();
@@ -341,8 +457,9 @@ export class GameEngine {
       const h = Math.max(1, this.container.clientHeight || window.innerHeight);
       this.cameraRig.setAspect(w / h);
       this.showroom?.setAspect(w / h);
-      this.renderer.setSize(w, h);
+      this.rendererOptimizer.setViewportSize(w, h);
       this.post.setSize(w, h);
+      this.clouds.resize(w, h);
       this.renderer.getDrawingBufferSize(drawSize);
       this.tireSpray.setViewportHeight(drawSize.y);
     };
@@ -353,7 +470,9 @@ export class GameEngine {
     window.addEventListener('keydown', this.unlockAudioHandler, { once: true });
 
     this.post.applyGraphicsSettings(this.graphicsSettings);
-    this.sky.setShadowQuality(this.graphicsSettings.shadowQuality, this.graphicsSettings.preset);
+    this.post.applyDeviceTierBudget(initProfile.budget);
+    this.sky.setShadowQuality(initProfile.budget.shadowMapSize, this.graphicsSettings.preset);
+    this.sky.sunLight.castShadow = initProfile.budget.shadowsEnabled && !initProfile.budget.contactShadowOnly;
   }
 
   private bindActions(): void {
@@ -415,6 +534,65 @@ export class GameEngine {
     this.onGraphicsChangedCb?.(this.graphicsSettings, this.photoSettings);
   }
 
+  public setExternalControls(inputs: Partial<ControlInputs> | null): void {
+    this.input.setExternalControls(inputs);
+  }
+
+  public triggerInputAction(action: InputAction): void {
+    this.input.triggerAction(action);
+  }
+
+  private applyTierBudgetToSubsystems(
+    budget: TierBudget,
+    snapshot: DeviceProfileSnapshot
+  ): void {
+    const w = this.container.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280);
+    const h = Math.max(1, this.container.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 720));
+
+    this.graphicsSettings = {
+      ...this.graphicsSettings,
+      preset: budget.mappedGraphicsPreset,
+      shadowQuality: budget.shadowMapSize,
+      planarReflections: budget.planarReflections,
+      bokehDof: budget.dofEnabled,
+      volumetricFog: budget.tier !== 'battery_saver',
+      rainBeading: budget.tier !== 'battery_saver',
+    };
+    this.worldSettings = {
+      ...this.worldSettings,
+      graphics: budget.mappedGraphicsPreset,
+    };
+
+    this.post.applyGraphicsSettings(this.graphicsSettings);
+    this.post.applyDeviceTierBudget(budget);
+    this.clouds.applyDeviceBudget(
+      budget.cloudEnabled,
+      budget.cloudFboScale,
+      budget.cloudRaySteps,
+      w,
+      h
+    );
+    this.sky.setShadowQuality(budget.shadowMapSize, budget.mappedGraphicsPreset);
+    this.sky.sunLight.castShadow = budget.shadowsEnabled && !budget.contactShadowOnly;
+    const isMobileTier = budget.tier === 'mobile_balanced' || budget.tier === 'battery_saver';
+    this.traffic.setMobileMode(isMobileTier);
+    this.builtWorld.roadSystem.setMobileMode(isMobileTier);
+    this.builtWorld.propsSystem.setMobileMode(isMobileTier);
+    this.naturalWorld.setMobileMode(isMobileTier);
+    this.showroom?.applyQuality(budget.mappedGraphicsPreset);
+    this.planarReflection.setResolutionScale(
+      budget.tier === 'ultra' ? 0.5 : budget.tier === 'high' ? 0.45 : 0.35
+    );
+    if (!this.rendererOptimizer) return;
+    this.rendererOptimizer.setUserRenderScale(this.graphicsSettings.renderScale);
+    this.notifyGraphicsChanged();
+    this.onSettingsChangedCb?.(this.tuning, this.worldSettings);
+    if (snapshot) {
+      this.renderer.getDrawingBufferSize(this.tmpDrawSize);
+      this.tireSpray.setViewportHeight(this.tmpDrawSize.y);
+    }
+  }
+
   public updateGraphicsSettings(partial: Partial<GraphicsSettings>): void {
     const next: GraphicsSettings = {
       ...this.graphicsSettings,
@@ -430,15 +608,36 @@ export class GameEngine {
       graphics: next.preset,
       colorLut: next.colorLut,
     };
+    this.rendererOptimizer.setUserRenderScale(next.renderScale);
+    const activeBudget = getDeviceProfile().budget;
     this.post.applyGraphicsSettings(next);
-    this.sky.setShadowQuality(next.shadowQuality, next.preset);
+    this.post.applyDeviceTierBudget(activeBudget);
+    this.sky.setShadowQuality(
+      activeBudget.tier === 'mobile_balanced' || activeBudget.tier === 'battery_saver'
+        ? activeBudget.shadowMapSize
+        : next.shadowQuality,
+      next.preset
+    );
+    this.sky.sunLight.castShadow = activeBudget.shadowsEnabled && !activeBudget.contactShadowOnly;
+    this.clouds.applyDeviceBudget(
+      activeBudget.cloudEnabled,
+      activeBudget.cloudFboScale,
+      activeBudget.cloudRaySteps > 0
+        ? activeBudget.tier === 'mobile_balanced'
+          ? activeBudget.cloudRaySteps
+          : next.preset === 'ultra'
+            ? 48
+            : next.preset === 'high'
+              ? 40
+              : 32
+        : 0
+    );
     this.showroom?.applyQuality(next.preset);
     this.planarReflection.setResolutionScale(
       next.preset === 'ultra' ? 0.55 : next.preset === 'balanced' ? 0.38 : 0.48
     );
-    const drawSize = new THREE.Vector2();
-    this.renderer.getDrawingBufferSize(drawSize);
-    this.tireSpray.setViewportHeight(drawSize.y);
+    this.renderer.getDrawingBufferSize(this.tmpDrawSize);
+    this.tireSpray.setViewportHeight(this.tmpDrawSize.y);
     this.notifyGraphicsChanged();
     this.onSettingsChangedCb?.(this.tuning, this.worldSettings);
     this.emitTelemetryNow();
@@ -827,15 +1026,30 @@ export class GameEngine {
       skyHorizonColor: atm.skyHorizonColor,
       fogColor: atm.fogColor,
       fogDensity: atm.fogDensity,
+      cloudCoverage: atm.cloudCoverage,
+      cloudDensity: isRaining ? 0.96 : 0.85,
     });
+    if (!this.showroomOpen) {
+      this.cloudProbe.update(dt, {
+        renderer: this.renderer,
+        scene: this.scene,
+        probeScene: this.sky.procedural.getEnvironmentProbeScene(),
+      });
+    }
   }
 
   private registerDebugApi(): void {
     if (this.debugEnabled && !this.debugHudEl) {
       const el = document.createElement('div');
       el.id = 'apex-debug-hud';
+      const prof = getDeviceProfile();
+      const showPerf =
+        typeof window !== 'undefined' &&
+        (prof.showTelemetryPill || new URLSearchParams(window.location.search).get('perf') === '1');
+      const bottomPx = !prof.isMobileHudActive && showPerf ? 46 : 4;
+      const maxWidthCss = prof.isMobileHudActive ? 'min(92vw, 370px)' : '96vw';
       el.style.cssText =
-        'position:fixed;bottom:14px;left:50%;transform:translateX(-50%);z-index:9000;pointer-events:none;background:rgba(9,13,22,0.82);color:#e2e8f0;font:600 11px/1.4 monospace;padding:6px 12px;border-radius:8px;border:1px solid rgba(148,163,184,0.35);white-space:nowrap;';
+        `position:fixed;bottom:${bottomPx}px;left:50%;transform:translateX(-50%);z-index:9000;pointer-events:none;background:rgba(9,13,22,0.82);color:#e2e8f0;font:600 10px/1.35 monospace;padding:4px 10px;border-radius:8px;border:1px solid rgba(148,163,184,0.35);max-width:${maxWidthCss};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
       this.container.appendChild(el);
       this.debugHudEl = el;
     }
@@ -853,19 +1067,45 @@ export class GameEngine {
         this.vfx.clearSkids();
         this.naturalWorld.reset();
         this.builtWorld.reset();
+        this.livingWorld.reset();
+        this.roadEvents.reset();
+        this.surfaceReactionFX.reset();
+        this.interactiveWaves.reset(this.renderer);
+        this.cloudProbe.reset();
         this.traffic.resetAround(this.physics.splineS);
         this.syncSkyAndWorldUniforms(0.016);
+        const snapJump = getDeviceProfile();
         this.naturalWorld.update(
           this.physics.position,
           this.cameraRig.camera.position,
           0.016,
-          this.graphicsSettings.preset
+          this.graphicsSettings.preset,
+          snapJump.budget.grassDensityScale,
+          snapJump.budget.grassRadiusM
         );
         this.builtWorld.update(
           0.016,
           this.cameraRig.camera.position,
           this.worldSettings.weather === 'rain' ? this.worldSettings.rainIntensity : 0,
           this.simTimeSec
+        );
+        this.tmpAbsCarPos.copy(this.physics.position).add(WorldEnvironmentState.uniforms.uWorldOffset.value);
+        this.tmpEulerCar.setFromQuaternion(this.physics.quaternion, 'YXZ');
+        this.roadEvents.update(
+          0.016,
+          this.physics.splineS,
+          this.tmpAbsCarPos,
+          this.physics.velocity,
+          this.tmpEulerCar.y,
+          WorldEnvironmentState.uniforms.uWorldOffset.value,
+          this.sky.getNightFactor()
+        );
+        this.livingWorld.update(
+          0.016,
+          this.tmpAbsCarPos,
+          WorldEnvironmentState.uniforms.uWorldOffset.value,
+          this.sky.getNightFactor(),
+          snapJump.budget.grassDensityScale
         );
         this.emitTelemetryNow();
       },
@@ -1019,6 +1259,10 @@ export class GameEngine {
     const s = Math.max(20, this.physics.splineS);
     this.spawnCarAtSplineS(s);
     this.vfx.clearSkids();
+    this.livingWorld.reset();
+    this.roadEvents.reset();
+    this.surfaceReactionFX.reset();
+    this.interactiveWaves.reset(this.renderer);
     this.traffic.resetAround(s);
     this.activeDriftScore = 0;
     this.comboMultiplier = 1.0;
@@ -1044,12 +1288,20 @@ export class GameEngine {
   }
 
   public start(): void {
-    if (this.rafId) return;
+    this.isRunningWanted = true;
+    if (this.rafId || this.rendererOptimizer.isPaused()) return;
     this.lastFrameMs = performance.now();
     const tick = (nowMs: number) => {
+      if (this.rendererOptimizer.isPaused()) {
+        this.rafId = 0;
+        return;
+      }
       this.rafId = requestAnimationFrame(tick);
-      const rawDt = Math.min(0.05, Math.max(0.0005, (nowMs - this.lastFrameMs) / 1000));
+      const frameDeltaMs = Math.max(0.5, nowMs - this.lastFrameMs);
+      const rawDt = Math.min(0.05, frameDeltaMs / 1000);
       this.lastFrameMs = nowMs;
+
+      this.rendererOptimizer.recordFrameTime(Math.min(100, frameDeltaMs));
 
       // FPS counter
       this.fpsFrames++;
@@ -1136,6 +1388,7 @@ export class GameEngine {
       return;
     }
 
+    const devProfile = getDeviceProfile();
     if (!this.isPausedPhoto) {
       this.simTimeSec += dt;
       this.physicsAccum = Math.min(0.08, this.physicsAccum + dt);
@@ -1149,6 +1402,8 @@ export class GameEngine {
       this.lastBrake = inputs.brake;
       this.lastSteering = inputs.steer;
       this.lastHandbrake = inputs.handbrake;
+      this.lastScrapeIntensity = 0;
+      this.hasScrapeContact = false;
       let stepCount = 0;
       while (this.physicsAccum >= FIXED_DT && stepCount < 6) {
         this.physicsAccum -= FIXED_DT;
@@ -1160,8 +1415,18 @@ export class GameEngine {
           this.tuning,
           this.spline,
           isRaining,
-          this.worldSettings.rainIntensity
+          this.worldSettings.rainIntensity,
+          this.simTimeSec
         );
+
+        if (ev.scrapeIntensity > this.lastScrapeIntensity) {
+          this.lastScrapeIntensity = ev.scrapeIntensity;
+        }
+        if (ev.hasScrapeContact) {
+          this.hasScrapeContact = true;
+          this.lastScrapeContact.copy(ev.scrapeContactWorld);
+          this.lastScrapeNormal.copy(ev.scrapeNormalWorld);
+        }
 
         if (ev.backfire) {
           this.backfirePulse = 1.0;
@@ -1189,7 +1454,9 @@ export class GameEngine {
         this.physics.position,
         this.cameraRig.camera.position,
         dt,
-        this.graphicsSettings.preset
+        this.graphicsSettings.preset,
+        devProfile.budget.grassDensityScale,
+        devProfile.budget.grassRadiusM
       );
       this.builtWorld.update(
         dt,
@@ -1198,16 +1465,37 @@ export class GameEngine {
         this.simTimeSec
       );
 
-      // Update AI traffic & detect near-misses / slipstreaming / collisions
-      const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.physics.quaternion);
-      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.physics.quaternion);
+      const wOffCur = WorldEnvironmentState.uniforms.uWorldOffset.value;
+      const nightCur = this.sky.getNightFactor();
+      this.tmpAbsCarPos.copy(this.physics.position).add(wOffCur);
+      this.tmpEulerCar.setFromQuaternion(this.physics.quaternion, 'YXZ');
+      this.livingWorld.update(
+        dt,
+        this.tmpAbsCarPos,
+        wOffCur,
+        nightCur,
+        devProfile.budget.grassDensityScale
+      );
+      this.roadEvents.update(
+        dt,
+        this.physics.splineS,
+        this.tmpAbsCarPos,
+        this.physics.velocity,
+        this.tmpEulerCar.y,
+        wOffCur,
+        nightCur
+      );
+
+      // Update AI traffic & detect near-misses / slipstreaming / collisions (zero allocation)
+      this.tmpFwd.set(0, 0, -1).applyQuaternion(this.physics.quaternion);
+      this.tmpRight.set(1, 0, 0).applyQuaternion(this.physics.quaternion);
       const tr = this.traffic.update(
         dt,
         this.physics.splineS,
         this.physics.position,
         this.physics.velocity,
-        fwd,
-        right,
+        this.tmpFwd,
+        this.tmpRight,
         this.physics.speedMs,
         this.spline
       );
@@ -1327,6 +1615,47 @@ export class GameEngine {
         this.physics.quaternion,
         this.physics.speedMs
       );
+
+      // Drain hydrodynamics wake impulses & ocean/puddle splash bursts into InteractiveWaveSim & TireSpraySystem
+      this.frameWaveImpulses.length = 0;
+      this.frameWaterSpray.length = 0;
+      this.physics.drainWaterEffects(this.frameWaveImpulses, this.frameWaterSpray);
+
+      const wOff = this.floatingOrigin.worldOffset;
+      if (isRaining && !this.physics.inTunnel && this.physics.speedMs > 9.0) {
+        for (let wi = 0; wi < 4 && this.frameWaveImpulses.length < 24; wi++) {
+          const wt = wheelsTelemetry[wi];
+          if (wt.grounded && wt.surface === 'wet_asphalt') {
+            this.frameWaveImpulses.push({
+              absX: wt.contactX + wOff.x,
+              absZ: wt.contactZ + wOff.z,
+              radiusM: 0.44,
+              strength: THREE.MathUtils.clamp(0.06 + this.physics.speedMs * 0.0042, 0.06, 0.24),
+            });
+          }
+        }
+      }
+      this.traffic.collectWaveImpulses(
+        this.physics.position.x + wOff.x,
+        this.physics.position.z + wOff.z,
+        wOff,
+        this.frameWaveImpulses,
+        24
+      );
+      this.interactiveWaves.step(
+        this.renderer,
+        dt,
+        this.physics.position.x + wOff.x,
+        this.physics.position.z + wOff.z,
+        this.frameWaveImpulses
+      );
+      for (let si = 0; si < this.frameWaterSpray.length; si++) {
+        const spEvt = this.frameWaterSpray[si];
+        this.tireSpray.emitSplashBurst(spEvt.pos, spEvt.vel, spEvt.intensity);
+      }
+      this.frameWaveImpulses.length = 0;
+      this.frameWaterSpray.length = 0;
+
       this.rain.update(
         dt,
         isRaining,
@@ -1356,6 +1685,24 @@ export class GameEngine {
         roadWetness,
         roadSample.pos.y
       );
+
+      for (let wi = 0; wi < 4; wi++) {
+        const wt = wheelsTelemetry[wi];
+        this.tmpWheelWorldPositions[wi].set(wt.contactX, wt.contactY, wt.contactZ);
+        this.tmpWheelOffroad[wi] = wt.surface === 'offroad';
+      }
+      this.surfaceReactionFX.update(dt, {
+        carPos: this.physics.position,
+        carVel: this.physics.velocity,
+        carYaw: this.tmpEulerCar.y,
+        speedMs: this.physics.speedMs,
+        wetness: roadWetness,
+        wheelWorldPositions: this.tmpWheelWorldPositions,
+        wheelOffroad: this.tmpWheelOffroad,
+        scrapeIntensity: this.lastScrapeIntensity,
+        scrapeContactWorld: this.hasScrapeContact ? this.lastScrapeContact : null,
+        scrapeNormalWorld: this.hasScrapeContact ? this.lastScrapeNormal : null,
+      });
 
       // Update Supercar visuals
       this.supercar.root.position.copy(this.physics.position);
@@ -1471,7 +1818,9 @@ export class GameEngine {
         this.physics.position,
         this.cameraRig.camera.position,
         dt,
-        this.graphicsSettings.preset
+        this.graphicsSettings.preset,
+        devProfile.budget.grassDensityScale,
+        devProfile.budget.grassRadiusM
       );
       const photoPose = this.photoController.getCarPoseState(this.realTimeSec);
       const dtOutPhoto = this.physics.getLastDrivetrainOutput();
@@ -1533,7 +1882,6 @@ export class GameEngine {
     }
 
     const dtOutNow = this.physics.getLastDrivetrainOutput();
-    const curInputs = this.input.sample(0.001, this.physics.speedMs);
     if (this.isPausedPhoto) {
       this.photoController.update(dt, this.physics.position, this.physics.quaternion);
       this.photoSettings = this.photoController.getSettings();
@@ -1547,7 +1895,7 @@ export class GameEngine {
           speedMs: this.physics.speedMs,
           rpmNorm: dtOutNow.rpm / this.physics.drivetrain.redlineRpm,
           driftAngleDeg: this.physics.driftAngleDeg,
-          steering: curInputs.steer,
+          steering: this.lastSteering,
           nitrousActive: dtOutNow.nitrousActive,
           pitchRad: this.physics.pitchRad,
           rollRad: this.physics.rollRad,
@@ -1564,6 +1912,7 @@ export class GameEngine {
       0,
       this.cameraRig.camera.position.z
     );
+    this.clouds.renderHalfResAndUpdate(this.renderer, this.cameraRig.camera, dt);
 
     const nightFactorNow = this.sky.getNightFactor();
     this.volumetric.update({
@@ -1620,6 +1969,14 @@ export class GameEngine {
       );
     }
 
+    const cullMaxDistSq =
+      devProfile.resolvedTier === 'battery_saver'
+        ? 450 * 450
+        : devProfile.resolvedTier === 'mobile_balanced'
+          ? 720 * 720
+          : 1500 * 1500;
+    this.rendererOptimizer.cullHierarchy(this.cameraRig.camera, this.cullRoots, cullMaxDistSq);
+
     this.post.update({
       speedKmh: this.physics.speedMs * 3.6,
       nitrousActive: dtOutNow.nitrousActive,
@@ -1644,9 +2001,13 @@ export class GameEngine {
 
     const natStats = this.naturalWorld.getDebugStats();
     const builtStats = this.builtWorld.getDebugStats();
+    const cloudStats = this.clouds.getDebugStats();
+    const livingStats = this.livingWorld.getDebugStats();
+    const roadEventStats = this.roadEvents.getDebugStats();
     const trafficDc = this.traffic.getDrawCallCount();
     const worldDrawCalls =
       natStats.totalNaturalDrawCalls + builtStats.totalBuiltWorldDrawCalls + trafficDc;
+    const perfMetrics = this.rendererOptimizer.getMetrics();
 
     (window as unknown as Record<string, unknown>).__APEX_DEBUG__ = {
       frame: this.renderFrameCount,
@@ -1663,6 +2024,10 @@ export class GameEngine {
       weather: this.worldSettings.weather,
       paintColor: this.tuning.paintColor,
       paintFinish: this.tuning.paintFinish,
+      resolvedTier: devProfile.resolvedTier,
+      mobileHudActive: devProfile.isMobileHudActive,
+      dynamicRenderScale: devProfile.dynamicRenderScale,
+      effectiveDpr: this.renderer.getPixelRatio(),
       worldDrawCalls,
       rendererCalls: this.renderer.info.render.calls,
       rendererTriangles: this.renderer.info.render.triangles,
@@ -1670,6 +2035,13 @@ export class GameEngine {
       textures: this.renderer.info.memory.textures,
       natStats,
       builtStats,
+      cloudStats,
+      livingStats,
+      roadEventStats,
+      waterDepthM: Number(this.physics.waterDepthM.toFixed(2)),
+      aquaplaneFactor: Number(this.physics.aquaplaneFactor.toFixed(2)),
+      isSubmerged: this.physics.isWaterSubmerged,
+      isHydroLocked: this.physics.isHydroLocked,
       trafficDrawCalls: trafficDc,
       canvasCount: document.querySelectorAll('canvas').length,
       glError: this.renderer.getContext().getError(),
@@ -1678,7 +2050,7 @@ export class GameEngine {
     if (this.debugHudEl && this.renderFrameCount % 6 === 0) {
       const glErr = this.renderer.getContext().getError();
       this.debugHudEl.textContent =
-        `FPS:${this.currentFps.toFixed(0)} | WorldDC:${worldDrawCalls} (Nat:${natStats.totalNaturalDrawCalls} Built:${builtStats.totalBuiltWorldDrawCalls} Traf:${trafficDc}) | Geos:${this.renderer.info.memory.geometries} | Tex:${this.renderer.info.memory.textures} | RebaseZ:${this.floatingOrigin.worldOffset.z.toFixed(0)}m | s:${this.physics.splineS.toFixed(0)}m | ${natStats.biomePrimary} | Grass:${natStats.grassInstances} Trees:${natStats.treeInstances} | GL:${glErr}`;
+        `FPS:${this.currentFps.toFixed(0)} (${perfMetrics.frameMs.toFixed(1)}ms) | Tier:${devProfile.resolvedTier} DPR:${this.renderer.getPixelRatio().toFixed(2)} | GLDraws:${this.renderer.info.render.calls} WorldDC:${worldDrawCalls} | RoadEvt:${roadEventStats.activeZoneS ?? '-'} ConesHit:${roadEventStats.knockedCones} | Living(B:${livingStats.birds} F:${livingStats.fireflies} D:${livingStats.debris}) | Geos:${this.renderer.info.memory.geometries} GL:${glErr}`;
     }
 
     // Emit HUD telemetry at ~30Hz
@@ -1691,15 +2063,15 @@ export class GameEngine {
 
   private buildMinimapPoints(): MinimapSample[] {
     const pts: MinimapSample[] = [];
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.physics.quaternion);
-    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.physics.quaternion);
+    this.tmpFwd.set(0, 0, -1).applyQuaternion(this.physics.quaternion);
+    this.tmpRight.set(1, 0, 0).applyQuaternion(this.physics.quaternion);
     const startS = Math.max(0, this.physics.splineS - 40);
     for (let i = 0; i <= 18; i++) {
       const sp = this.spline.sampleAtS(startS + i * 16);
-      const rel = sp.pos.clone().sub(this.physics.position);
+      this.tmpRel.copy(sp.pos).sub(this.physics.position);
       pts.push({
-        x: THREE.MathUtils.clamp(rel.dot(right) / 140, -1, 1),
-        y: THREE.MathUtils.clamp(rel.dot(fwd) / 220, -1, 1),
+        x: THREE.MathUtils.clamp(this.tmpRel.dot(this.tmpRight) / 140, -1, 1),
+        y: THREE.MathUtils.clamp(this.tmpRel.dot(this.tmpFwd) / 220, -1, 1),
       });
     }
     return pts;
@@ -1766,6 +2138,11 @@ export class GameEngine {
       cameraMode: this.cameraRig.mode,
       isPhotoMode: this.isPausedPhoto,
       customModelName: this.customCar?.name ?? null,
+      waterDepthM: this.physics.waterDepthM,
+      aquaplaneFactor: this.physics.aquaplaneFactor,
+      isSubmerged: this.physics.isWaterSubmerged,
+      isHydroLocked: this.physics.isHydroLocked,
+      waterAlert: this.physics.waterAlert,
       modeState: this.modeState,
       customization: this.customization,
       inShowroom: this.showroomOpen,
@@ -1776,7 +2153,9 @@ export class GameEngine {
   }
 
   public dispose(): void {
+    this.isRunningWanted = false;
     if (this.rafId) cancelAnimationFrame(this.rafId);
+    this.unregisterVisibilityCbs();
     window.removeEventListener('resize', this.resizeHandler);
     window.removeEventListener('pointerdown', this.unlockAudioHandler);
     window.removeEventListener('keydown', this.unlockAudioHandler);
@@ -1784,7 +2163,11 @@ export class GameEngine {
     this.photoController.dispose();
     this.cameraRig.dispose();
     this.post.dispose();
+    this.rendererOptimizer.dispose();
     this.sky.dispose();
+    this.clouds.dispose();
+    this.cloudProbe.dispose();
+    this.interactiveWaves.dispose();
     this.showroom?.dispose();
     this.modularKit?.dispose();
     this.contactShadow.dispose();
@@ -1797,10 +2180,14 @@ export class GameEngine {
     this.supercar.dispose();
     this.customCar?.dispose();
     this.vfx.dispose();
+    this.livingWorld.dispose();
+    this.roadEvents.dispose();
+    this.surfaceReactionFX.dispose();
     this.naturalWorld.dispose();
     this.builtWorld.dispose();
     this.traffic.dispose();
     this.rain.dispose();
+    chunkMemoryPool.clear();
     this.textures.dispose();
     this.sound.dispose();
     this.renderer.dispose();

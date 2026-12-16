@@ -27,10 +27,19 @@ export class InputManager {
   private smoothedThrottle = 0;
   private smoothedBrake = 0;
   private usingGamepad = false;
+  private externalControls: Partial<ControlInputs> | null = null;
   private cleanupFns: Array<() => void> = [];
 
   public get isGamepadActive(): boolean {
     return this.usingGamepad;
+  }
+
+  public setExternalControls(inputs: Partial<ControlInputs> | null): void {
+    this.externalControls = inputs ? { ...inputs } : null;
+  }
+
+  public triggerAction(action: InputAction): void {
+    this.emit(action);
   }
 
   constructor() {
@@ -168,13 +177,23 @@ export class InputManager {
       this.usingGamepad = true;
     }
 
-    // Combine keyboard + gamepad seamlessly
-    const rawThrottle = Math.max(kbThrottle, gp.throttle);
-    const rawBrake = Math.max(kbBrake, gp.brake);
-    const handbrake = kbHandbrake || gp.handbrake;
-    const nitrous = kbNitrous || gp.nitrous;
+    const ext = this.externalControls;
+    const extThrottle = ext?.throttle ?? 0;
+    const extBrake = ext?.brake ?? 0;
+    const extHandbrake = Boolean(ext?.handbrake);
+    const extNitrous = Boolean(ext?.nitrous);
+    const hasExtSteer = ext?.steer !== undefined && Math.abs(ext.steer) > 0.002;
 
-    if (gp.active && kbSteerTarget === 0 && (this.usingGamepad || Math.abs(gp.steer) > 0.01)) {
+    // Combine keyboard + gamepad + external touch/gyro seamlessly
+    const rawThrottle = Math.max(kbThrottle, gp.throttle, extThrottle);
+    const rawBrake = Math.max(kbBrake, gp.brake, extBrake);
+    const handbrake = kbHandbrake || gp.handbrake || extHandbrake;
+    const nitrous = kbNitrous || gp.nitrous || extNitrous;
+
+    if (kbSteerTarget === 0 && !gp.active && ext?.steer !== undefined) {
+      // Touch / gyro direct analog or progressive steering curve
+      this.smoothedSteer = ext.steer;
+    } else if (gp.active && kbSteerTarget === 0 && !hasExtSteer && (this.usingGamepad || Math.abs(gp.steer) > 0.01)) {
       // Raw, direct analog steering for gamepad
       this.smoothedSteer = gp.steer;
     } else {

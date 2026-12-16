@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useDeviceProfile } from './engine/DeviceProfile';
 import { GameEngine } from './engine/GameEngine';
 import {
   DEFAULT_CUSTOMIZATION,
@@ -17,12 +18,14 @@ import {
   type WorldSettings,
 } from './types/sim';
 import { HUD } from './ui/HUD';
+import { MobileHUD } from './ui/mobile/MobileHUD';
 import { ShowroomGarageOverlay } from './ui/garage/ShowroomGarageOverlay';
 import { ModeSwitcherModal, PostRunCard, RaceHudOverlay } from './ui/race';
-import { GraphicsSettingsModal } from './ui/graphics';
+import { GraphicsSettingsModal, PerfTelemetryPill } from './ui/graphics';
 import { ProPhotoModeOverlay } from './ui/photomode';
 
 export const App: React.FC = () => {
+  const deviceProfile = useDeviceProfile();
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const garageOpenRef = useRef(false);
@@ -120,34 +123,55 @@ export const App: React.FC = () => {
   const bestTimes = engineRef.current?.getBestTimes() ?? { raceSec: null, timeAttackSec: null };
 
   return (
-    <div style={{ width: '100vw', height: '100vh', position: 'relative', overflow: 'hidden' }}>
+    <div style={{ width: '100vw', height: '100dvh', position: 'relative', overflow: 'hidden', touchAction: 'none' }}>
       <div ref={mountRef} style={{ width: '100%', height: '100%' }} />
 
       {telemetry && !telemetry.isPhotoMode && !garageOpen && (
-        <HUD
-          telemetry={telemetry}
-          tuning={tuning}
-          world={world}
-          garageOpen={garageOpen}
-          onToggleGarage={() => setShowroomState(!garageOpenRef.current)}
-          onOpenModeSwitcher={() => setModeModalOpen(true)}
-          onOpenGraphics={() => setGraphicsOpen(true)}
-          onCycleCamera={() => engineRef.current?.cycleCamera()}
-          onToggleLights={() => engineRef.current?.toggleHeadlights()}
-          onCycleTimeWeather={() => engineRef.current?.cycleTimeAndWeather()}
-          onTogglePhoto={() => {
-            setShowroomState(false);
-            setModeModalOpen(false);
-            setGraphicsOpen(false);
-            engineRef.current?.togglePhotoMode();
-          }}
-          onToggleMute={() => handleWorld({ soundMuted: !world.soundMuted })}
-          onResetCar={() => engineRef.current?.resetCar()}
-          onToggleUnit={() =>
-            handleWorld({ speedUnit: world.speedUnit === 'KMH' ? 'MPH' : 'KMH' })
-          }
-        />
+        deviceProfile.isMobileHudActive ? (
+          <MobileHUD
+            telemetry={telemetry}
+            tuning={tuning}
+            world={world}
+            garageOpen={garageOpen}
+            isPortrait={deviceProfile.hardware.isPortrait}
+            onControlsChange={(inputs) => engineRef.current?.setExternalControls(inputs)}
+            onAction={(action) => engineRef.current?.triggerInputAction(action)}
+            onToggleGarage={() => setShowroomState(!garageOpenRef.current)}
+            onOpenModeSwitcher={() => setModeModalOpen(true)}
+            onOpenGraphics={() => setGraphicsOpen(true)}
+            onToggleMute={() => handleWorld({ soundMuted: !world.soundMuted })}
+            onToggleUnit={() =>
+              handleWorld({ speedUnit: world.speedUnit === 'KMH' ? 'MPH' : 'KMH' })
+            }
+          />
+        ) : (
+          <HUD
+            telemetry={telemetry}
+            tuning={tuning}
+            world={world}
+            garageOpen={garageOpen}
+            onToggleGarage={() => setShowroomState(!garageOpenRef.current)}
+            onOpenModeSwitcher={() => setModeModalOpen(true)}
+            onOpenGraphics={() => setGraphicsOpen(true)}
+            onCycleCamera={() => engineRef.current?.cycleCamera()}
+            onToggleLights={() => engineRef.current?.toggleHeadlights()}
+            onCycleTimeWeather={() => engineRef.current?.cycleTimeAndWeather()}
+            onTogglePhoto={() => {
+              setShowroomState(false);
+              setModeModalOpen(false);
+              setGraphicsOpen(false);
+              engineRef.current?.togglePhotoMode();
+            }}
+            onToggleMute={() => handleWorld({ soundMuted: !world.soundMuted })}
+            onResetCar={() => engineRef.current?.resetCar()}
+            onToggleUnit={() =>
+              handleWorld({ speedUnit: world.speedUnit === 'KMH' ? 'MPH' : 'KMH' })
+            }
+          />
+        )
       )}
+
+      <PerfTelemetryPill />
 
       {telemetry && !telemetry.isPhotoMode && !garageOpen && modeState && (
         <RaceHudOverlay

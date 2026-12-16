@@ -380,7 +380,7 @@ export const PHYSICAL_WATER_FRAGMENT_SHADER = /* glsl */ `
       vec2 wakeGrad;
       float wakeFade;
       sampleWakeField(vLocalWorldPos.xz, wakeH, wakeGrad, wakeFade);
-      float wakeEnergy = clamp(length(wakeGrad) * 4.5 + abs(wakeH) * 8.0, 0.0, 1.5);
+      float wakeEnergy = clamp(length(wakeGrad) * 7.2 + abs(wakeH) * 12.5, 0.0, 1.8);
 
       float basePuddleMask = smoothstep(0.010, 0.026, puddleDepth);
       float activeMask = clamp(max(basePuddleMask, wakeEnergy * 0.85 * smoothstep(0.22, 0.45, uWetness)), 0.0, 1.0);
@@ -642,8 +642,8 @@ export const PHYSICAL_WATER_FRAGMENT_SHADER = /* glsl */ `
     }
 
     // D) Interactive tire/hull wake foam turbulence
-    float wakeFoamIntensity = clamp((length(wakeGrad) * 2.2 + max(0.0, wakeH) * 4.5) * wakeFade, 0.0, 1.0);
-    foamMask = max(foamMask, smoothstep(0.16, 0.68, wakeFoamIntensity) * (0.42 + 0.58 * bubbles));
+    float wakeFoamIntensity = clamp((length(wakeGrad) * 4.8 + max(0.0, wakeH) * 8.2) * wakeFade, 0.0, 1.0);
+    foamMask = max(foamMask, smoothstep(0.08, 0.52, wakeFoamIntensity) * (0.48 + 0.52 * bubbles));
 
     // Rhythmic wet-sand swash band (roughness = 0.08) & receding swash foam
     float waterAlpha = smoothstep(0.18, -0.18, vTerrainDelta);

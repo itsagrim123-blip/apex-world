@@ -175,6 +175,17 @@ export class AmbientLifeSystem {
   private readonly flagInst: THREE.InstancedMesh;
   private readonly flagColorAttr: THREE.InstancedBufferAttribute;
   private readonly flagPhaseAttr: THREE.InstancedBufferAttribute;
+  private delegatedBirdsAndLeaves = false;
+
+  public setMicroLifeDelegated(delegated: boolean): void {
+    this.delegatedBirdsAndLeaves = delegated;
+    if (delegated) {
+      this.leafInst.visible = false;
+      this.leafInst.count = 0;
+      this.birdInst.visible = false;
+      this.birdInst.count = 0;
+    }
+  }
 
   private readonly tmpRoad: WorldRoadSample = {
     absZ: 0,
@@ -505,8 +516,9 @@ export class AmbientLifeSystem {
 
     // 1. Update Wind-Blown Leaves & Desert Dust Wisps
     const inTunnel = camRoad.isTunnel;
-    this.leafInst.visible = !inTunnel;
-    if (!inTunnel) {
+    const leafVis = !inTunnel && !this.delegatedBirdsAndLeaves;
+    this.leafInst.visible = leafVis;
+    if (leafVis) {
       const playerAbsX = uEnv.uPlayerPosition.value.x + worldOffset.x;
       const playerAbsZ = uEnv.uPlayerPosition.value.z + worldOffset.z;
       const playerSpeed = uEnv.uPlayerSpeedMps.value;
@@ -602,7 +614,7 @@ export class AmbientLifeSystem {
     }
 
     // 2. Update Soaring Birds & Seagulls
-    const birdVis = night < 0.82 && !inTunnel;
+    const birdVis = night < 0.82 && !inTunnel && !this.delegatedBirdsAndLeaves;
     this.birdInst.visible = birdVis;
     if (birdVis) {
       for (let i = 0; i < BIRD_POOL_COUNT; i++) {

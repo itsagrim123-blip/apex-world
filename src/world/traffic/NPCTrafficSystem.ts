@@ -2,12 +2,14 @@ import * as THREE from 'three';
 import type { MinimapTrafficDot } from '../../types/sim';
 import type { RoadSample, RoadSpline } from '../RoadSpline';
 import { WorldEnvironmentState } from '../WorldEnvironmentState';
+import type { WaveImpulse } from '../water/InteractiveWaveSim';
 import {
   COMMERCIAL_PAINT_PALETTE,
   createTrafficMaterialBundle,
   PASSENGER_PAINT_PALETTE,
   type TrafficMaterialBundle,
 } from './TrafficMaterials';
+import { fixTrafficFleetModels } from './TrafficMeshFixer';
 import { TrafficVisualController } from './TrafficVisualController';
 import { buildPassengerFleetModels } from './models/PassengerFleet';
 import { buildCommercialFleetModels } from './models/CommercialFleet';
@@ -91,6 +93,13 @@ export class NPCTrafficSystem {
   private readonly visuals: TrafficVisualController;
   private readonly cars: NPCCar[] = [];
   private simClockSec = 0;
+  private mobileMode = false;
+  private mobileVisualCount = 0;
+
+  public setMobileMode(mobile: boolean): void {
+    this.mobileMode = mobile;
+    this.visuals.setMobileSimplify(mobile);
+  }
 
   private readonly sampleTmp: RoadSample = {
     s: 0,
@@ -126,6 +135,7 @@ export class NPCTrafficSystem {
       ...passenger,
       ...commercial,
     };
+    fixTrafficFleetModels(this.models);
 
     this.visuals = new TrafficVisualController(this.models, this.materials, {
       maxVehiclesPerClass: 16,
@@ -237,6 +247,41 @@ export class NPCTrafficSystem {
     return this.visuals.getDrawCallCount();
   }
 
+  /**
+   * Collects subtle puddle wake impulses from nearby NPC traffic within the 64m wave simulation window.
+   */
+  public collectWaveImpulses(
+    playerAbsX: number,
+    playerAbsZ: number,
+    worldOffset: THREE.Vector3,
+    outImpulses: WaveImpulse[],
+    maxTotalImpulses = 24
+  ): void {
+    const wetness = WorldEnvironmentState.uniforms.uWetness.value;
+    if (wetness <= 0.24 || outImpulses.length >= maxTotalImpulses) return;
+
+    const wetScale = THREE.MathUtils.smoothstep(wetness, 0.24, 0.85);
+    for (let i = 0; i < this.cars.length; i++) {
+      if (outImpulses.length >= maxTotalImpulses) break;
+      const car = this.cars[i];
+      if (car.speedMs < 5.0) continue;
+
+      const absX = car.worldPos.x + worldOffset.x;
+      const absZ = car.worldPos.z + worldOffset.z;
+      if (Math.abs(absX - playerAbsX) > 29.0 || Math.abs(absZ - playerAbsZ) > 29.0) {
+        continue;
+      }
+
+      const strength = THREE.MathUtils.clamp((car.speedMs * 0.0085) * wetScale, 0.04, 0.26);
+      outImpulses.push({
+        absX,
+        absZ,
+        radiusM: car.spec.halfWidth * 0.92,
+        strength,
+      });
+    }
+  }
+
   private isLaneClearForSwitch(
     car: NPCCar,
     targetLaneIndex: 0 | 1,
@@ -281,6 +326,7 @@ export class NPCTrafficSystem {
 
     const blink15HzOn = Math.floor(this.simClockSec * 3.0) % 2 === 0;
     this.visuals.beginFrame(safeDt, nightFactor, wetness);
+    this.mobileVisualCount = 0;
 
     const nearMissEvents: Array<{ speedKmh: number; pan: number }> = [];
     let slipstreamStrength = 0;
@@ -537,6 +583,20 @@ export class NPCTrafficSystem {
       const lightsOn = nightFactor > 0.24 || this.sampleTmp.isTunnel || wetness > 0.2;
       const isFlashing = car.flashTimer > 0 && Math.floor(car.flashTimer * 12) % 2 === 0;
       const camDistSq = playerPos.distanceToSquared(car.worldPos);
+
+      if (this.mobileMode) {
+        // Keep up to 7 closest vehicles within [-45m, +220m] on mobile for <65 total world draw calls
+        const relS = car.s - playerS;
+        if (
+          this.mobileVisualCount >= 7 ||
+          relS < -45 ||
+          relS > 220 ||
+          camDistSq > 230 * 230
+        ) {
+          continue;
+        }
+        this.mobileVisualCount++;
+      }
 
       this.visuals.pushVehicle({
         vehicleId: car.id,

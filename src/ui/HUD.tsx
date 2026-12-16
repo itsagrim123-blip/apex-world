@@ -276,6 +276,43 @@ export const HUD: React.FC<HUDProps> = ({
             </div>
           )}
 
+          {telemetry.waterAlert && (
+            <div
+              className="glass-panel"
+              style={{
+                borderRadius: 10,
+                padding: '8px 18px',
+                borderColor: 'rgba(239,68,68,0.9)',
+                background: 'rgba(127,29,29,0.86)',
+                fontSize: 12,
+                fontWeight: 800,
+                letterSpacing: '0.14em',
+                color: '#fecaca',
+                boxShadow: '0 8px 26px rgba(0,0,0,0.65)',
+              }}
+            >
+              {telemetry.waterAlert}
+            </div>
+          )}
+
+          {!telemetry.waterAlert && (telemetry.aquaplaneFactor ?? 0) > 0.28 && (
+            <div
+              className="glass-panel"
+              style={{
+                borderRadius: 999,
+                padding: '4px 12px',
+                borderColor: 'rgba(56,189,248,0.75)',
+                background: 'rgba(14,116,144,0.62)',
+                fontSize: 11,
+                fontWeight: 800,
+                letterSpacing: '0.12em',
+                color: '#bae6fd',
+              }}
+            >
+              AQUAPLANING
+            </div>
+          )}
+
           {telemetry.biomeBanner && (
             <div
               className="glass-panel"

@@ -120,6 +120,18 @@ export class TrafficLightsFX {
   private markerCount = 0;
   private hlPoolCount = 0;
   private tlPoolCount = 0;
+  private mobileSimplify = false;
+
+  public setMobileSimplify(simplify: boolean): void {
+    this.mobileSimplify = simplify;
+    if (simplify) {
+      this.projectorInst.visible = false;
+      this.turnSignalInst.visible = false;
+      this.markerInst.visible = false;
+      this.headlightPoolInst.visible = false;
+      this.taillightPoolInst.visible = false;
+    }
+  }
 
   private nightFactor = 0;
   private wetness = 0;
@@ -397,6 +409,16 @@ export class TrafficLightsFX {
   }
 
   public commitFrame(): void {
+    if (this.mobileSimplify) {
+      this.commitPool(this.projectorInst, 0);
+      this.commitPool(this.drlInst, this.drlCount);
+      this.commitPool(this.taillightInst, this.taillightCount);
+      this.commitPool(this.turnSignalInst, 0);
+      this.commitPool(this.markerInst, 0);
+      this.commitPool(this.headlightPoolInst, 0);
+      this.commitPool(this.taillightPoolInst, 0);
+      return;
+    }
     this.commitPool(this.projectorInst, this.projectorCount);
     this.commitPool(this.drlInst, this.drlCount);
     this.commitPool(this.taillightInst, this.taillightCount);

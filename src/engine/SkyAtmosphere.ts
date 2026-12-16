@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { GraphicsPreset, ShadowResolution, TimeOfDayPreset, WeatherMode } from '../types/sim';
+import { evaluateSunCloudTransmission } from '../world/clouds/CloudWorldCoupling';
 import { WorldEnvironmentState } from '../world/WorldEnvironmentState';
 import { getBiomeBlend, type BiomeWeights } from '../world/WorldQuery';
 import {
@@ -113,6 +114,17 @@ export class SkyAtmosphere {
     this.lastState = state;
     this.sunDirection.copy(state.sunDir);
     this.nightFactor = state.nightFactor;
+
+    // Subtle overhead cloud transmission modulation on directional sun light
+    const worldOff = WorldEnvironmentState.uniforms.uWorldOffset.value;
+    const timeSec = WorldEnvironmentState.uniforms.uTime.value;
+    const sunCloudTrans = evaluateSunCloudTransmission(
+      playerPos.x + worldOff.x,
+      playerPos.z + worldOff.z,
+      timeSec
+    );
+    const tunnelAtten = inTunnel ? 0.08 : 1.0;
+    this.sunLight.intensity = state.sunIntensity * tunnelAtten * THREE.MathUtils.lerp(0.62, 1.0, sunCloudTrans);
 
     if (applyExposure) {
       this.renderer.toneMappingExposure = state.exposureTarget;

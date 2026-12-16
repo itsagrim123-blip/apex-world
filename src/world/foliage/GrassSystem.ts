@@ -433,10 +433,15 @@ function createFoliageWindMaterial(fadeStartM: number, fadeEndM: number): THREE.
 
   mat.customProgramCacheKey = () => `apex_foliage_wind_${fadeStartM}_${fadeEndM}`;
 
+  const fadeStartUniform = { value: fadeStartM };
+  const fadeEndUniform = { value: fadeEndM };
+  mat.userData.uFadeStart = fadeStartUniform;
+  mat.userData.uFadeEnd = fadeEndUniform;
+
   mat.onBeforeCompile = (shader) => {
     WorldEnvironmentState.bindUniforms(shader.uniforms);
-    shader.uniforms.uFadeStart = { value: fadeStartM };
-    shader.uniforms.uFadeEnd = { value: fadeEndM };
+    shader.uniforms.uFadeStart = fadeStartUniform;
+    shader.uniforms.uFadeEnd = fadeEndUniform;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -643,6 +648,7 @@ export class GrassSystem {
   private activeFloraTotal = 0;
   private lastWindowKey = '';
   private lastQuality: GraphicsPreset = 'high';
+  private lastDensityScale = 1.0;
 
   private readonly tmpMat4 = new THREE.Matrix4();
   private readonly tmpQuat = new THREE.Quaternion();
@@ -730,14 +736,30 @@ export class GrassSystem {
     }
   }
 
-  public update(cameraPos: THREE.Vector3, quality: GraphicsPreset = 'high'): void {
+  public update(
+    cameraPos: THREE.Vector3,
+    quality: GraphicsPreset = 'high',
+    densityScale = 1.0,
+    radiusM = 65
+  ): void {
     const worldOffset = WorldEnvironmentState.uniforms.uWorldOffset.value;
     const camAbsZ = cameraPos.z + worldOffset.z;
 
-    // Grass visibility radius is 65m; center 6 * 28m slices from camAbsZ - 100m to camAbsZ + 68m
+    const scaleClamped = THREE.MathUtils.clamp(densityScale, 0.15, 1.0);
+    const radiusClamped = THREE.MathUtils.clamp(radiusM, 20, 72);
+    const fadeStart = Math.max(12, radiusClamped - 12);
+    if (this.grassMat.userData.uFadeStart) this.grassMat.userData.uFadeStart.value = fadeStart;
+    if (this.grassMat.userData.uFadeEnd) this.grassMat.userData.uFadeEnd.value = radiusClamped;
+    if (this.floraMat.userData.uFadeStart) this.floraMat.userData.uFadeStart.value = fadeStart;
+    if (this.floraMat.userData.uFadeEnd) this.floraMat.userData.uFadeEnd.value = radiusClamped;
+
+    // Grass visibility radius is up to 65m; center 6 * 28m slices from camAbsZ - 100m to camAbsZ + 68m
     const centerSlice = Math.floor(camAbsZ / SLICE_LENGTH_M);
-    const minSlice = centerSlice - 3;
-    const maxSlice = centerSlice + 2;
+    const isMobileBudget = scaleClamped <= 0.55;
+    const minSlice = isMobileBudget ? centerSlice - 1 : centerSlice - 3;
+    const maxSlice = isMobileBudget ? centerSlice + 1 : centerSlice + 2;
+    const activeSlotCount = isMobileBudget ? 3 : ACTIVE_SLOTS;
+    const activeFloraTypes = scaleClamped <= 0.25 ? 1 : isMobileBudget ? 2 : 4;
 
     // Dispose cached slices > 250m behind camera
     for (const [idx] of this.sliceCache.entries()) {
@@ -747,20 +769,34 @@ export class GrassSystem {
       }
     }
 
-    const windowKey = `${minSlice}|${maxSlice}|${quality}`;
-    if (windowKey === this.lastWindowKey && quality === this.lastQuality) {
+    const scaleBucket = Math.round(scaleClamped * 100);
+    const windowKey = `${minSlice}|${maxSlice}|${quality}|${scaleBucket}`;
+    if (
+      windowKey === this.lastWindowKey &&
+      quality === this.lastQuality &&
+      Math.abs(scaleClamped - this.lastDensityScale) < 0.01
+    ) {
       return;
     }
     this.lastWindowKey = windowKey;
     this.lastQuality = quality;
+    this.lastDensityScale = scaleClamped;
 
-    const tuftCap = QUALITY_TUFT_CAP[quality];
-    const floraCap = QUALITY_FLORA_CAP[quality];
+    const tuftCap = Math.max(250, Math.round(QUALITY_TUFT_CAP[quality] * scaleClamped));
+    const floraCap = Math.max(120, Math.round(QUALITY_FLORA_CAP[quality] * scaleClamped));
 
     let totalTufts = 0;
     const floraCountsAgg = [0, 0, 0, 0];
 
     for (let slotIdx = 0; slotIdx < ACTIVE_SLOTS; slotIdx++) {
+      const slot = this.grassSlots[slotIdx];
+      if (slotIdx >= activeSlotCount) {
+        slot.sliceIdx = null;
+        slot.mesh.count = 0;
+        slot.mesh.visible = false;
+        continue;
+      }
+      slot.mesh.visible = true;
       const targetSliceIdx = minSlice + slotIdx;
       let slice = this.sliceCache.get(targetSliceIdx);
       if (!slice) {
@@ -768,7 +804,6 @@ export class GrassSystem {
         this.sliceCache.set(targetSliceIdx, slice);
       }
 
-      const slot = this.grassSlots[slotIdx];
       const count = Math.min(slice.tuftCount, tuftCap);
       slot.sliceIdx = targetSliceIdx;
       slot.mesh.position.set(
@@ -803,7 +838,7 @@ export class GrassSystem {
       // Aggregate understory flora into the 4 pooled InstancedMeshes
       const offsetLocalX = slice.anchorAbsX - worldOffset.x;
       const offsetLocalZ = slice.minAbsZ - worldOffset.z;
-      for (let f = 0; f < 4; f++) {
+      for (let f = 0; f < activeFloraTypes; f++) {
         const fCount = Math.min(slice.floraCounts[f], Math.floor(floraCap / ACTIVE_SLOTS) + 450);
         const dstBase = floraCountsAgg[f];
         const maxPool = MAX_FLORA_PER_TYPE;
@@ -834,7 +869,8 @@ export class GrassSystem {
     let totalFlora = 0;
     for (let f = 0; f < 4; f++) {
       const im = this.floraMeshes[f];
-      im.count = floraCountsAgg[f];
+      im.count = f < activeFloraTypes ? floraCountsAgg[f] : 0;
+      im.visible = im.count > 0;
       if (im.count > 0) {
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;

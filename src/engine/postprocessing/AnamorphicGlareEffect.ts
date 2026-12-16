@@ -27,19 +27,17 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
   vec3 streakAccum = agExtractHighlight(inputColor.rgb, uThreshold) * 0.34;
   float weightSum = 0.34;
 
-  // 8 symmetric horizontal tap pairs with quadratic bilinear spacing for smooth anamorphic streaks
+  // 14 densely spaced horizontal bilinear streak pairs prevent discrete dot ghosting on glints
   float stepScale = uTexelSize.x * max(0.25, uStreakLength);
-  float verticalJitter = uTexelSize.y * 0.45;
 
-  for (int i = 0; i < 8; i++) {
-    float fi = float(i + 1) / 8.0;
-    float offsetPx = 1.5 + float(i * i) * 1.85;
+  for (int i = 0; i < 14; i++) {
+    float fi = float(i) / 13.0;
+    float offsetPx = (float(i) + 0.5) * 2.15;
     float dx = offsetPx * stepScale;
-    float dy = (mod(float(i), 2.0) - 0.5) * verticalJitter;
-    float w = exp(-fi * 2.55);
+    float w = exp(-fi * 2.85);
 
-    vec2 uvRight = clamp(uv + vec2(dx, dy), vec2(0.001), vec2(0.999));
-    vec2 uvLeft = clamp(uv + vec2(-dx, -dy), vec2(0.001), vec2(0.999));
+    vec2 uvRight = clamp(uv + vec2(dx, 0.0), vec2(0.001), vec2(0.999));
+    vec2 uvLeft = clamp(uv + vec2(-dx, 0.0), vec2(0.001), vec2(0.999));
 
     vec3 rCol = agExtractHighlight(texture2D(inputBuffer, uvRight).rgb, uThreshold);
     vec3 lCol = agExtractHighlight(texture2D(inputBuffer, uvLeft).rgb, uThreshold);

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { injectCloudShadowShader } from '../clouds/CloudWorldCoupling';
 import { WorldEnvironmentState } from '../WorldEnvironmentState';
 import {
   getBiomeBlend,
@@ -657,6 +658,7 @@ function createTerrainMaterial(textures: TerrainTextureSet): THREE.MeshStandardM
       );
   };
 
+  injectCloudShadowShader(mat, 0.92);
   return mat;
 }
 
@@ -666,6 +668,11 @@ export class TerrainChunkSystem {
   private readonly rows = new Map<number, TerrainRowBatch>();
 
   private disposedTilesCount = 0;
+  private mobileMode = false;
+
+  public setMobileMode(mobile: boolean): void {
+    this.mobileMode = mobile;
+  }
 
   constructor(private readonly textures: TerrainTextureSet) {
     this.container.name = 'TerrainChunkSystem';
@@ -676,8 +683,9 @@ export class TerrainChunkSystem {
     const worldOffset = WorldEnvironmentState.uniforms.uWorldOffset.value;
     const camAbsZ = cameraPos.z + worldOffset.z;
 
-    // Forward is -Z: ahead (+1100m) is camAbsZ - 1100, behind (-250m) is camAbsZ + 250
-    const minIz = Math.floor((camAbsZ - TERRAIN_AHEAD_M) / TERRAIN_TILE_SIZE);
+    // Forward is -Z: ahead (+1100m desktop, +520m mobile) is camAbsZ - aheadM, behind (-250m) is camAbsZ + 250
+    const aheadM = this.mobileMode ? 520 : TERRAIN_AHEAD_M;
+    const minIz = Math.floor((camAbsZ - aheadM) / TERRAIN_TILE_SIZE);
     const maxIz = Math.floor((camAbsZ + TERRAIN_BEHIND_M) / TERRAIN_TILE_SIZE);
 
     // Dispose any row whose nearest edge is > 250m behind camera (distZ > 250) or far out of ahead window
@@ -803,15 +811,17 @@ export class TerrainChunkSystem {
   } {
     let activeTiles = 0;
     let highDensityTiles = 0;
+    let visibleRows = 0;
     for (const row of this.rows.values()) {
       activeTiles += row.tileCount;
       highDensityTiles += row.highDensityTiles;
+      if (row.group.visible) visibleRows++;
     }
     return {
       activeRows: this.rows.size,
       activeTiles,
       highDensityTiles,
-      drawCalls: this.rows.size * 2,
+      drawCalls: visibleRows * 2,
       disposedTiles: this.disposedTilesCount,
     };
   }

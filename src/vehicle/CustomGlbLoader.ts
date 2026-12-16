@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { fixPlayerCarMesh } from '../engine/car/CarMeshFixer';
 
 export interface LoadedCustomCar {
   group: THREE.Group;
@@ -68,6 +69,7 @@ export async function loadCustomGlbCar(file: File): Promise<LoadedCustomCar> {
   });
 
   wrapper.add(model);
+  fixPlayerCarMesh(wrapper, { isCustomGlb: true });
 
   return {
     group: wrapper,

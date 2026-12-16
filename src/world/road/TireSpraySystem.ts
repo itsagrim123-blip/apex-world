@@ -299,6 +299,33 @@ export class TireSpraySystem {
   }
 
   /**
+   * Emits external water splash burst (e.g. puddle strike or coastal ocean plunge).
+   */
+  public emitSplashBurst(
+    pos: THREE.Vector3,
+    vel: THREE.Vector3,
+    intensity: number
+  ): void {
+    const clamped = THREE.MathUtils.clamp(intensity, 0.08, 1.0);
+    const count = clamped > 0.65 ? 3 : clamped > 0.32 ? 2 : 1;
+    const baseFloor = pos.y - 0.12;
+    for (let i = 0; i < count; i++) {
+      this.spawnMistPuff(
+        pos.x + (Math.random() - 0.5) * 0.28,
+        pos.y + Math.random() * 0.14,
+        pos.z + (Math.random() - 0.5) * 0.28,
+        vel.x + (Math.random() - 0.5) * 1.4,
+        vel.y + Math.random() * 1.15,
+        vel.z + (Math.random() - 0.5) * 1.4,
+        true,
+        clamped,
+        1.0,
+        baseFloor
+      );
+    }
+  }
+
+  /**
    * Emits & advances wet-asphalt tire spray plumes behind grounded spinning wheels.
    */
   public update(
@@ -375,7 +402,6 @@ export class TireSpraySystem {
     const tintArr = this.tintAttr.array as Float32Array;
 
     const drag = Math.exp(-3.1 * safeDt);
-    const hasSplineY = splineY !== undefined && Number.isFinite(splineY);
 
     for (let i = 0; i < this.maxParticles; i++) {
       const p = this.particles[i];
@@ -398,7 +424,7 @@ export class TireSpraySystem {
       p.vel.y -= 1.35 * safeDt; // Subtle gravity settling of heavier droplets
       p.pos.addScaledVector(p.vel, safeDt);
 
-      const minFloor = hasSplineY ? Math.max(p.floorY, (splineY as number) + 0.04) : p.floorY;
+      const minFloor = p.floorY;
       if (p.pos.y < minFloor) {
         p.pos.y = minFloor;
         if (p.vel.y < 0) p.vel.y = 0;

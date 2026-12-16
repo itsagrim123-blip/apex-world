@@ -66,6 +66,9 @@ export class VolumetricCloudSystem {
   private pingPongIdx = 0;
   private halfWidth: number;
   private halfHeight: number;
+  private fboScale = 0.5;
+  private viewportWidth: number;
+  private viewportHeight: number;
   private maxSteps: number;
   private usingHalfFloat = true;
   private capabilitiesChecked = false;
@@ -94,9 +97,11 @@ export class VolumetricCloudSystem {
   constructor(options: VolumetricCloudSystemOptions = {}) {
     const initW = Math.max(128, Math.floor(options.initialWidth ?? 1280));
     const initH = Math.max(128, Math.floor(options.initialHeight ?? 720));
-    this.halfWidth = Math.max(64, Math.floor(initW * 0.5));
-    this.halfHeight = Math.max(64, Math.floor(initH * 0.5));
-    this.maxSteps = THREE.MathUtils.clamp(Math.round(options.maxSteps ?? 40), 32, 48);
+    this.viewportWidth = initW;
+    this.viewportHeight = initH;
+    this.halfWidth = Math.max(64, Math.floor(initW * this.fboScale));
+    this.halfHeight = Math.max(64, Math.floor(initH * this.fboScale));
+    this.maxSteps = THREE.MathUtils.clamp(Math.round(options.maxSteps ?? 40), 16, 48);
 
     this.noise = new CloudNoiseGenerator();
 
@@ -192,16 +197,38 @@ export class VolumetricCloudSystem {
   }
 
   public setMaxSteps(steps: number): void {
-    this.maxSteps = THREE.MathUtils.clamp(Math.round(steps), 32, 48);
+    this.maxSteps = THREE.MathUtils.clamp(Math.round(steps), 16, 48);
     this.raymarchMat.uniforms.uMaxSteps.value = this.maxSteps;
   }
 
+  public applyDeviceBudget(
+    enabled: boolean,
+    fboScale: number,
+    maxSteps: number,
+    viewportW?: number,
+    viewportH?: number
+  ): void {
+    this.setEnabled(enabled);
+    if (!enabled) return;
+    this.fboScale = THREE.MathUtils.clamp(fboScale, 0.25, 0.65);
+    this.setMaxSteps(maxSteps);
+    if (viewportW !== undefined && viewportH !== undefined) {
+      this.viewportWidth = Math.max(128, Math.floor(viewportW));
+      this.viewportHeight = Math.max(128, Math.floor(viewportH));
+    }
+    const nextW = Math.max(64, Math.floor(this.viewportWidth * this.fboScale));
+    const nextH = Math.max(64, Math.floor(this.viewportHeight * this.fboScale));
+    this.applyHalfResSize(nextW, nextH);
+  }
+
   /**
-   * Resizes the half-resolution ping-pong FBOs to `0.5 * (w, h)` and resets temporal history.
+   * Resizes the fraction-resolution ping-pong FBOs to `fboScale * (w, h)` and resets temporal history.
    */
   public resize(w: number, h: number): void {
-    const nextHalfW = Math.max(64, Math.floor(w * 0.5));
-    const nextHalfH = Math.max(64, Math.floor(h * 0.5));
+    this.viewportWidth = Math.max(128, Math.floor(w));
+    this.viewportHeight = Math.max(128, Math.floor(h));
+    const nextHalfW = Math.max(64, Math.floor(this.viewportWidth * this.fboScale));
+    const nextHalfH = Math.max(64, Math.floor(this.viewportHeight * this.fboScale));
     this.applyHalfResSize(nextHalfW, nextHalfH);
   }
 

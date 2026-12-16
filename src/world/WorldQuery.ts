@@ -483,13 +483,19 @@ function evaluateRawTerrainHeight(absX: number, absZ: number, prox: RoadProximit
   const ridge = ridgedFbm3(wx * 0.0038 + 1.9, wz * 0.0038 - 3.1);
 
   // Biome-weighted macro relief
-  // 1. Pacific Coastal: ocean cliff plunge on right side (+X), sculpted coastal hills left (-X)
+  // 1. Pacific Coastal: ocean cliff plunge on right side (+X), with an open sandy boat-launch cove at u in [840..1000], sculpted coastal hills left (-X)
   let coastalRel = 0;
   if (w.coastal > 0.001) {
-    const isRightOcean = cubicHermite(6.0, 26.0, prox.signedLateral);
+    const coveAccess =
+      cubicHermite(840, 880, sp.splineS) * (1 - cubicHermite(960, 1000, sp.splineS));
+    const oceanEndLat = 26.0 + coveAccess * 34.0;
+    const isRightOcean = cubicHermite(6.5 + coveAccess * 2.5, oceanEndLat, prox.signedLateral);
     const cliffDrop = (COASTAL_OCEAN_Y - 3.5 - prox.roadY) * isRightOcean;
     const beachCove =
-      fbm4(absX * 0.011, absZ * 0.011) * 4.2 * (1 - cubicHermite(18, 95, dOut));
+      fbm4(absX * 0.011, absZ * 0.011) *
+      4.2 *
+      (1 - cubicHermite(18, 95, dOut)) *
+      (1 - coveAccess * 0.78);
     const inlandHills =
       (1 - isRightOcean) * (nearRamp * (8 + hillNoise * 14) + farRamp * ridge * 58);
     coastalRel = (cliffDrop + beachCove + inlandHills) * w.coastal;

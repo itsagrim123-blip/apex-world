@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import type { SurfaceType, TuningConfig, WheelTelemetry } from '../types/sim';
+import { WorldEnvironmentState } from '../world/WorldEnvironmentState';
+import type { WaveImpulse } from '../world/water/InteractiveWaveSim';
 import { Drivetrain, type DrivetrainOutput } from './Drivetrain';
 import { computePacejkaTire } from './PacejkaTire';
 import type { ControlInputs } from './InputManager';
+import { WaterPhysics, type WaterSprayEvent } from './WaterPhysics';
 
 export interface SurfaceHit {
   hit: boolean;
@@ -62,6 +65,9 @@ export interface VehicleStepEvents {
   backfire: boolean;
   bov: boolean;
   scrapeIntensity: number;
+  hasScrapeContact: boolean;
+  scrapeContactWorld: THREE.Vector3;
+  scrapeNormalWorld: THREE.Vector3;
 }
 
 export class VehiclePhysics {
@@ -113,6 +119,17 @@ export class VehiclePhysics {
   public escActive = false;
   public slipstreamBoost = 0; // 0..1
 
+  // Hydrodynamics, aquaplaning & buoyancy telemetry
+  private readonly waterPhysics = new WaterPhysics();
+  public waterDepthM = 0;
+  public aquaplaneFactor = 0;
+  public isWaterSubmerged = false;
+  public isHydroLocked = false;
+  public waterAlert: string | null = null;
+  private simTimeSec = 0;
+  private readonly pendingWakeImpulses: WaveImpulse[] = [];
+  private readonly pendingWaterSpray: WaterSprayEvent[] = [];
+
   private prevLocalVel = new THREE.Vector3();
   private prevAbsDriftDeg = 0;
   private lastDrivetrainOut: DrivetrainOutput;
@@ -130,6 +147,22 @@ export class VehiclePhysics {
   private readonly tmpQuatDelta = new THREE.Quaternion();
   private readonly tmpAngLocal = new THREE.Vector3();
   private readonly tmpAngWorld = new THREE.Vector3();
+  private readonly tmpQuatInv = new THREE.Quaternion();
+  private readonly tmpTorqueLocal = new THREE.Vector3();
+  private readonly tmpAngAxis = new THREE.Vector3();
+  private readonly tmpCornerWorld = new THREE.Vector3();
+  private readonly tmpTargetDir = new THREE.Vector3();
+  private readonly tmpCrossRail = new THREE.Vector3();
+  private readonly tmpLocalVel = new THREE.Vector3();
+  private readonly tmpDvLocal = new THREE.Vector3();
+  private readonly tmpScrapeContact = new THREE.Vector3();
+  private readonly tmpScrapeNormal = new THREE.Vector3();
+  private readonly railCornerOffsets: readonly [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3] = [
+    new THREE.Vector3(-1.08, 0, -2.14),
+    new THREE.Vector3(1.08, 0, -2.14),
+    new THREE.Vector3(-1.10, 0, 2.08),
+    new THREE.Vector3(1.10, 0, 2.08),
+  ];
 
   constructor() {
     this.wheels = [
@@ -207,6 +240,14 @@ export class VehiclePhysics {
     this.quaternion.setFromRotationMatrix(m);
 
     this.drivetrain.reset();
+    this.waterPhysics.reset();
+    this.waterDepthM = 0;
+    this.aquaplaneFactor = 0;
+    this.isWaterSubmerged = false;
+    this.isHydroLocked = false;
+    this.waterAlert = null;
+    this.pendingWakeImpulses.length = 0;
+    this.pendingWaterSpray.length = 0;
     for (const w of this.wheels) {
       w.omega = 0;
       w.steerAngleRad = 0;
@@ -233,8 +274,38 @@ export class VehiclePhysics {
     tuning: TuningConfig,
     world: WorldSurfaceSampler,
     isRaining: boolean,
-    rainIntensity: number
+    rainIntensity: number,
+    externalSimTimeSec?: number
   ): VehicleStepEvents {
+    const evalTimeSec = externalSimTimeSec !== undefined ? externalSimTimeSec : (this.simTimeSec += dt);
+    const waterStep = this.waterPhysics.step({
+      position: this.position,
+      velocity: this.velocity,
+      quaternion: this.quaternion,
+      angularVelocity: this.angularVelocity,
+      simTimeSec: evalTimeSec,
+      dt,
+      worldOffset: WorldEnvironmentState.uniforms.uWorldOffset.value,
+      massKg: this.massKg,
+      wheels: this.wheels,
+    });
+    this.waterDepthM = waterStep.maxSubmergenceM;
+    this.aquaplaneFactor = waterStep.aquaplaneFactor;
+    this.isWaterSubmerged = waterStep.isSubmerged;
+    this.isHydroLocked = waterStep.isHydroLocked;
+    this.waterAlert = waterStep.alertMessage;
+
+    for (let k = 0; k < waterStep.wakeImpulses.length && this.pendingWakeImpulses.length < 24; k++) {
+      this.pendingWakeImpulses.push({ ...waterStep.wakeImpulses[k] });
+    }
+    for (let k = 0; k < waterStep.sprayEvents.length && this.pendingWaterSpray.length < 16; k++) {
+      const s = waterStep.sprayEvents[k];
+      this.pendingWaterSpray.push({ pos: s.pos.clone(), vel: s.vel.clone(), intensity: s.intensity });
+    }
+
+    const effThrottle = this.isHydroLocked ? 0 : inputs.throttle;
+    const effNitrous = this.isHydroLocked ? false : inputs.nitrous;
+
     let collisionImpulse = 0;
     let scrapeIntensity = 0;
 
@@ -363,15 +434,15 @@ export class VehiclePhysics {
 
     const dtOut = this.drivetrain.step({
       dt,
-      throttle: inputs.throttle,
+      throttle: effThrottle,
       brake: inputs.brake,
-      useNitrous: inputs.nitrous,
+      useNitrous: effNitrous,
       drivenWheelAvgOmega: avgDrivenOmega,
       forwardSpeedMs: this.forwardSpeedMs,
       transmission: tuning.transmission,
       drivetrain: tuning.drivetrain,
       tcsScale,
-      mechanicalHealth: this.mechanicalHealth,
+      mechanicalHealth: this.isHydroLocked ? 0 : this.mechanicalHealth,
     });
     this.lastDrivetrainOut = dtOut;
 
@@ -400,10 +471,14 @@ export class VehiclePhysics {
       this.tmpForce.addScaledVector(this.velocity, -dragMag / this.speedMs);
     }
     // Slipstream extra acceleration pull when tucked behind traffic
-    if (this.slipstreamBoost > 0.02 && inputs.throttle > 0.4) {
+    if (this.slipstreamBoost > 0.02 && effThrottle > 0.4) {
       this.tmpForce.addScaledVector(this.tmpForward, this.slipstreamBoost * 1650);
     }
     this.tmpTorque.set(0, 0, 0);
+
+    // Add 4-corner Archimedes buoyancy, Gerstner wave pitching/bobbing & hydrodynamic puddle drag
+    this.tmpForce.add(waterStep.forceWorld);
+    this.tmpTorque.add(waterStep.torqueWorld);
 
     // Suspension spring & asymmetric bump/rebound damper + raycast against road spline
     const springK = this.baseSpringK * tuning.suspensionStiffness;
@@ -482,8 +557,13 @@ export class VehiclePhysics {
         w.worldNormal.copy(hit.normal);
         w.hubOffsetY = -(effectiveRest - compLen) + w.hardpointLocal.y;
 
-        // Wet asphalt transition when raining outside tunnels
-        if (isRaining && !hit.inTunnel && hit.surface === 'dry_asphalt' && rainIntensity > 0.15) {
+        // Wet asphalt transition when raining outside tunnels or standing puddle water
+        if (
+          waterStep.wheelWaterDepths[i] > 0.012 &&
+          hit.surface === 'dry_asphalt'
+        ) {
+          w.surface = 'wet_asphalt';
+        } else if (isRaining && !hit.inTunnel && hit.surface === 'dry_asphalt' && rainIntensity > 0.15) {
           w.surface = 'wet_asphalt';
         } else {
           w.surface = hit.surface;
@@ -638,8 +718,10 @@ export class VehiclePhysics {
       const rollDrag =
         w.surface === 'offroad' ? -Math.sign(vLong) * normalForce * 0.075 : -Math.sign(vLong) * normalForce * 0.012;
 
-      const fxTotal = tire.fx + rollDrag;
-      const fyTotal = tire.fy;
+      const tireSubFade = 1 - THREE.MathUtils.smoothstep(waterStep.wheelWaterDepths[i], 0.35, 0.72);
+      const effGripMult = waterStep.wheelGripMults[i] * tireSubFade;
+      const fxTotal = tire.fx * effGripMult + rollDrag;
+      const fyTotal = tire.fy * effGripMult;
 
       // Apply tire ground reaction force to chassis
       this.tmpForce.addScaledVector(wheelFwd, fxTotal);
@@ -717,12 +799,13 @@ export class VehiclePhysics {
       this.velocity.multiplyScalar(Math.exp(-14 * dt));
     }
 
-    // Integrate angular velocity in local space via inertia tensor
-    this.tmpAngLocal.copy(this.angularVelocity).applyQuaternion(this.quaternion.clone().invert());
-    const torqueLocal = this.tmpTorque.clone().applyQuaternion(this.quaternion.clone().invert());
-    this.tmpAngLocal.x += torqueLocal.x * this.invInertiaLocal.x * dt;
-    this.tmpAngLocal.y += torqueLocal.y * this.invInertiaLocal.y * dt;
-    this.tmpAngLocal.z += torqueLocal.z * this.invInertiaLocal.z * dt;
+    // Integrate angular velocity in local space via inertia tensor (zero allocation)
+    this.tmpQuatInv.copy(this.quaternion).invert();
+    this.tmpAngLocal.copy(this.angularVelocity).applyQuaternion(this.tmpQuatInv);
+    this.tmpTorqueLocal.copy(this.tmpTorque).applyQuaternion(this.tmpQuatInv);
+    this.tmpAngLocal.x += this.tmpTorqueLocal.x * this.invInertiaLocal.x * dt;
+    this.tmpAngLocal.y += this.tmpTorqueLocal.y * this.invInertiaLocal.y * dt;
+    this.tmpAngLocal.z += this.tmpTorqueLocal.z * this.invInertiaLocal.z * dt;
 
     // Aerodynamic & chassis pitch/roll/yaw stability damping
     this.tmpAngLocal.x *= Math.exp(-2.8 * dt);
@@ -736,18 +819,12 @@ export class VehiclePhysics {
     this.position.addScaledVector(this.velocity, dt);
     const angSpeed = this.angularVelocity.length();
     if (angSpeed > 1e-6) {
-      const axis = this.angularVelocity.clone().multiplyScalar(1 / angSpeed);
-      this.tmpQuatDelta.setFromAxisAngle(axis, angSpeed * dt);
+      this.tmpAngAxis.copy(this.angularVelocity).multiplyScalar(1 / angSpeed);
+      this.tmpQuatDelta.setFromAxisAngle(this.tmpAngAxis, angSpeed * dt);
       this.quaternion.premultiply(this.tmpQuatDelta).normalize();
     }
 
-    // Guardrail collision boundary across widebody corners & chassis center so fenders/tires stay strictly inside rail face
-    const cornerSamples = [
-      new THREE.Vector3(-1.08, 0, -2.14),
-      new THREE.Vector3(1.08, 0, -2.14),
-      new THREE.Vector3(-1.10, 0, 2.08),
-      new THREE.Vector3(1.10, 0, 2.08),
-    ];
+    // Guardrail collision boundary across widebody corners & chassis center (zero allocation)
     let worstRail = world.sampleGuardrailContact(
       this.position.x,
       this.position.y,
@@ -755,11 +832,24 @@ export class VehiclePhysics {
       this.splineS,
       1.18
     );
-    for (let c = 0; c < cornerSamples.length; c++) {
-      const cw = cornerSamples[c].applyQuaternion(this.quaternion).add(this.position);
-      const r = world.sampleGuardrailContact(cw.x, cw.y, cw.z, this.splineS, 0.34);
+    this.tmpScrapeContact.copy(this.position);
+    let hasScrapeContact = false;
+
+    for (let c = 0; c < 4; c++) {
+      this.tmpCornerWorld
+        .copy(this.railCornerOffsets[c])
+        .applyQuaternion(this.quaternion)
+        .add(this.position);
+      const r = world.sampleGuardrailContact(
+        this.tmpCornerWorld.x,
+        this.tmpCornerWorld.y,
+        this.tmpCornerWorld.z,
+        this.splineS,
+        0.34
+      );
       if (r.collided && (!worstRail.collided || r.penetration > worstRail.penetration)) {
         worstRail = r;
+        this.tmpScrapeContact.copy(this.tmpCornerWorld);
       }
     }
     if (worstRail.collided) {
@@ -774,8 +864,8 @@ export class VehiclePhysics {
 
         // Gently realign nose slightly toward road tangent so wall scrapes feel playable, not sticky
         const forwardSign = this.tmpForward.dot(worstRail.roadTangent) >= 0 ? 1 : -1;
-        const targetDir = worstRail.roadTangent.clone().multiplyScalar(forwardSign);
-        const crossY = this.tmpForward.clone().cross(targetDir).y;
+        this.tmpTargetDir.copy(worstRail.roadTangent).multiplyScalar(forwardSign);
+        const crossY = this.tmpCrossRail.copy(this.tmpForward).cross(this.tmpTargetDir).y;
         this.angularVelocity.y += crossY * 1.65;
 
         if (tuning.mechanicalWear && impactSpeed > 3) {
@@ -783,6 +873,8 @@ export class VehiclePhysics {
         }
       }
       scrapeIntensity = Math.min(1, this.speedMs / 25);
+      hasScrapeContact = true;
+      this.tmpScrapeNormal.copy(worstRail.pushNormal);
     }
 
     // Safety floor clamp prevents splitter/chassis road clipping while allowing full suspension travel
@@ -792,13 +884,14 @@ export class VehiclePhysics {
       if (this.velocity.y < 0) this.velocity.y = 0;
     }
 
-    // Compute G-forces & suspension pitch/roll for HUD & cockpit
-    const localVel = this.velocity.clone().applyQuaternion(this.quaternion.clone().invert());
-    const dvLocal = localVel.clone().sub(this.prevLocalVel).divideScalar(dt);
-    this.prevLocalVel.copy(localVel);
+    // Compute G-forces & suspension pitch/roll for HUD & cockpit (zero allocation)
+    this.tmpQuatInv.copy(this.quaternion).invert();
+    this.tmpLocalVel.copy(this.velocity).applyQuaternion(this.tmpQuatInv);
+    this.tmpDvLocal.copy(this.tmpLocalVel).sub(this.prevLocalVel).divideScalar(dt);
+    this.prevLocalVel.copy(this.tmpLocalVel);
 
-    this.gLat = THREE.MathUtils.lerp(this.gLat, dvLocal.x / 9.81, 1 - Math.exp(-16 * dt));
-    this.gLong = THREE.MathUtils.lerp(this.gLong, -dvLocal.z / 9.81, 1 - Math.exp(-16 * dt));
+    this.gLat = THREE.MathUtils.lerp(this.gLat, this.tmpDvLocal.x / 9.81, 1 - Math.exp(-16 * dt));
+    this.gLong = THREE.MathUtils.lerp(this.gLong, -this.tmpDvLocal.z / 9.81, 1 - Math.exp(-16 * dt));
 
     const frontComp = (this.wheels[0].compression + this.wheels[1].compression) * 0.5;
     const rearComp = (this.wheels[2].compression + this.wheels[3].compression) * 0.5;
@@ -814,11 +907,26 @@ export class VehiclePhysics {
       backfire: dtOut.backfireTriggered,
       bov: dtOut.bovTriggered,
       scrapeIntensity,
+      hasScrapeContact,
+      scrapeContactWorld: this.tmpScrapeContact,
+      scrapeNormalWorld: this.tmpScrapeNormal,
     };
   }
 
   public getLastDrivetrainOutput(): DrivetrainOutput {
     return this.lastDrivetrainOut;
+  }
+
+  public drainWaterEffects(outImpulses: WaveImpulse[], outSpray: WaterSprayEvent[]): void {
+    for (let i = 0; i < this.pendingWakeImpulses.length; i++) {
+      outImpulses.push(this.pendingWakeImpulses[i]);
+    }
+    this.pendingWakeImpulses.length = 0;
+
+    for (let i = 0; i < this.pendingWaterSpray.length; i++) {
+      outSpray.push(this.pendingWaterSpray[i]);
+    }
+    this.pendingWaterSpray.length = 0;
   }
 
   public getWheelTelemetry(): [WheelTelemetry, WheelTelemetry, WheelTelemetry, WheelTelemetry] {
