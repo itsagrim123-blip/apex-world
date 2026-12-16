@@ -1,0 +1,127 @@
+import * as THREE from 'three';
+import type { GraphicsPreset, ShadowResolution, TimeOfDayPreset, WeatherMode } from '../types/sim';
+import { WorldEnvironmentState } from '../world/WorldEnvironmentState';
+import { getBiomeBlend, type BiomeWeights } from '../world/WorldQuery';
+import {
+  computeAtmosphereState,
+  ProceduralSkySystem,
+  type AtmosphereState,
+} from '../world/sky/ProceduralSkySystem';
+
+const tmpBiomeWeights: BiomeWeights = {
+  coastal: 1,
+  alpine: 0,
+  metropolis: 0,
+  desert: 0,
+  primaryId: 'coastal',
+  secondaryId: 'alpine',
+  primaryName: 'Golden Coastal Highway',
+  blendT: 0,
+  biomeProgress: 0,
+  oceanFactor: 1,
+  neonFactor: 0,
+  curveIntensity: 0.78,
+  elevationIntensity: 0.72,
+};
+
+const tmpEvalBiome: BiomeWeights = { ...tmpBiomeWeights };
+
+/**
+ * Scene atmosphere coordinator delegating sky dome, Rayleigh/Mie scattering,
+ * solar/lunar discs, twinkling stars, two-layer FBM self-shadowed clouds,
+ * key directional shadow frustum, hemisphere fill, FogExp2, and throttled PMREM
+ * environment reflection baking to ProceduralSkySystem.
+ */
+export class SkyAtmosphere {
+  public readonly procedural: ProceduralSkySystem;
+  public readonly sunLight: THREE.DirectionalLight;
+  public readonly hemiLight: THREE.HemisphereLight;
+  public readonly fog: THREE.FogExp2;
+  public readonly sunDirection = new THREE.Vector3(0.45, 0.2, -0.87).normalize();
+
+  private nightFactor = 0.08;
+  private lastState: AtmosphereState;
+
+  constructor(
+    private readonly renderer: THREE.WebGLRenderer,
+    private readonly scene: THREE.Scene
+  ) {
+    this.procedural = new ProceduralSkySystem(this.renderer, this.scene);
+    this.scene.add(this.procedural.container);
+
+    this.sunLight = this.procedural.sunLight;
+    this.hemiLight = this.procedural.hemiLight;
+    this.fog = this.procedural.fog;
+    this.scene.fog = this.fog;
+
+    this.lastState = computeAtmosphereState('golden_hour', 0, tmpBiomeWeights);
+  }
+
+  public getNightFactor(): number {
+    return this.nightFactor;
+  }
+
+  public getLastAtmosphereState(): AtmosphereState {
+    return this.lastState;
+  }
+
+  public getTargetExposure(timePreset: TimeOfDayPreset): number {
+    return computeAtmosphereState(timePreset, 0, tmpEvalBiome).exposureTarget;
+  }
+
+  public applyQuality(preset: GraphicsPreset): void {
+    const mapSize: ShadowResolution =
+      preset === 'ultra' ? 4096 : preset === 'high' || preset === 'balanced' ? 2048 : 1024;
+    this.setShadowQuality(mapSize, preset);
+  }
+
+  public setShadowQuality(mapSize: ShadowResolution, preset: GraphicsPreset = 'high'): void {
+    const frustumHalf = preset === 'performance' ? 36 : preset === 'ultra' ? 48 : 44;
+    this.procedural.setShadowQuality(mapSize, frustumHalf);
+  }
+
+  public onOriginShift(shift: THREE.Vector3): void {
+    this.procedural.onOriginShift(shift);
+  }
+
+  public update(
+    dt: number,
+    playerPos: THREE.Vector3,
+    timePreset: TimeOfDayPreset,
+    weather: WeatherMode,
+    rainIntensity: number,
+    _biomeFogHex: string,
+    _biomeGroundHex: string,
+    inTunnel: boolean,
+    applyExposure = true,
+    cameraPos?: THREE.Vector3
+  ): AtmosphereState {
+    const rainFactor = weather === 'rain' ? THREE.MathUtils.clamp(rainIntensity, 0, 1) : 0;
+    const focusPos = cameraPos ?? playerPos;
+    const absZ = focusPos.z + WorldEnvironmentState.uniforms.uWorldOffset.value.z;
+    const biome = getBiomeBlend(absZ, tmpBiomeWeights);
+
+    const state = this.procedural.update(
+      dt,
+      focusPos,
+      timePreset,
+      rainFactor,
+      biome,
+      inTunnel
+    );
+
+    this.lastState = state;
+    this.sunDirection.copy(state.sunDir);
+    this.nightFactor = state.nightFactor;
+
+    if (applyExposure) {
+      this.renderer.toneMappingExposure = state.exposureTarget;
+    }
+
+    return state;
+  }
+
+  public dispose(): void {
+    this.procedural.dispose();
+  }
+}

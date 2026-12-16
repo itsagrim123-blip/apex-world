@@ -1,0 +1,582 @@
+import * as THREE from 'three';
+import type { MinimapTrafficDot } from '../../types/sim';
+import type { RoadSample, RoadSpline } from '../RoadSpline';
+import { WorldEnvironmentState } from '../WorldEnvironmentState';
+import {
+  COMMERCIAL_PAINT_PALETTE,
+  createTrafficMaterialBundle,
+  PASSENGER_PAINT_PALETTE,
+  type TrafficMaterialBundle,
+} from './TrafficMaterials';
+import { TrafficVisualController } from './TrafficVisualController';
+import { buildPassengerFleetModels } from './models/PassengerFleet';
+import { buildCommercialFleetModels } from './models/CommercialFleet';
+import type { NPCVehicleClassId, NPCVehicleModelSpec } from './TrafficTypes';
+
+export interface TrafficStepResult {
+  nearMissEvents: Array<{ speedKmh: number; pan: number }>;
+  slipstreamStrength: number;
+  collisionImpulse: number;
+  collisionOffset: THREE.Vector3;
+  collisionVelDelta: THREE.Vector3;
+  minimapDots: MinimapTrafficDot[];
+}
+
+interface NPCCar {
+  id: number;
+  classId: NPCVehicleClassId;
+  spec: NPCVehicleModelSpec;
+  paintColor: THREE.Color;
+  s: number;
+  laneIndex: 0 | 1;
+  laneD: number;
+  targetLaneD: number;
+  avoidOffset: number;
+  avoidTimer: number;
+  flashTimer: number;
+  hazardTimer: number;
+  laneChangeState: 'none' | 'signaling' | 'changing';
+  pendingLaneIndex: 0 | 1;
+  signalSide: -1 | 0 | 1;
+  signalTimer: number;
+  speedMs: number;
+  cruiseSpeedMs: number;
+  accelMs2: number;
+  isBraking: boolean;
+  direction: 1 | -1;
+  wheelSpin: number;
+  worldPos: THREE.Vector3;
+  roadQuat: THREE.Quaternion;
+  nearMissedCooldown: number;
+  knockVel: THREE.Vector3;
+  knockSpinY: number;
+  knockTimer: number;
+}
+
+const FLEET_CLASS_MIX: readonly NPCVehicleClassId[] = [
+  'sports_fastback',
+  'retro_coupe',
+  'family_suv',
+  'compact_hatch',
+  'box_truck',
+  'sports_fastback',
+  'retro_coupe',
+  'semi_trailer',
+  'family_suv',
+  'compact_hatch',
+  'sports_fastback',
+  'retro_coupe',
+  'box_truck',
+  'family_suv',
+  'sports_fastback',
+  'semi_trailer',
+  'compact_hatch',
+  'retro_coupe',
+  'family_suv',
+  'sports_fastback',
+  'box_truck',
+  'retro_coupe',
+  'compact_hatch',
+  'family_suv',
+  'semi_trailer',
+  'sports_fastback',
+  'retro_coupe',
+  'family_suv',
+];
+
+export class NPCTrafficSystem {
+  public readonly container = new THREE.Group();
+  private readonly materials: TrafficMaterialBundle;
+  private readonly models: Record<NPCVehicleClassId, NPCVehicleModelSpec>;
+  private readonly visuals: TrafficVisualController;
+  private readonly cars: NPCCar[] = [];
+  private simClockSec = 0;
+
+  private readonly sampleTmp: RoadSample = {
+    s: 0,
+    pos: new THREE.Vector3(),
+    tangent: new THREE.Vector3(),
+    right: new THREE.Vector3(),
+    normal: new THREE.Vector3(),
+    bank: 0,
+    isBridge: false,
+    isTunnel: false,
+    halfWidth: 7.0,
+  };
+
+  private readonly tmpFwd = new THREE.Vector3();
+  private readonly tmpRight = new THREE.Vector3();
+  private readonly tmpUp = new THREE.Vector3();
+  private readonly tmpNegFwd = new THREE.Vector3();
+  private readonly tmpMat4 = new THREE.Matrix4();
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpRel = new THREE.Vector3();
+  private readonly tmpPushDir = new THREE.Vector3();
+  private readonly tmpCarVel = new THREE.Vector3();
+  private readonly tmpRelVel = new THREE.Vector3();
+  private readonly tmpYAxis = new THREE.Vector3(0, 1, 0);
+
+  constructor(count = 28) {
+    this.container.name = 'npcTrafficSystem';
+
+    this.materials = createTrafficMaterialBundle();
+    const passenger = buildPassengerFleetModels();
+    const commercial = buildCommercialFleetModels();
+    this.models = {
+      ...passenger,
+      ...commercial,
+    };
+
+    this.visuals = new TrafficVisualController(this.models, this.materials, {
+      maxVehiclesPerClass: 16,
+      maxTotalVehicles: Math.max(36, count + 8),
+    });
+    this.container.add(this.visuals.container);
+
+    for (let i = 0; i < count; i++) {
+      const cid = FLEET_CLASS_MIX[i % FLEET_CLASS_MIX.length];
+      const spec = this.models[cid];
+      const isCommercial = cid === 'box_truck' || cid === 'semi_trailer';
+      const palette = isCommercial ? COMMERCIAL_PAINT_PALETTE : PASSENGER_PAINT_PALETTE;
+      const paintSpec = palette[(i * 3 + cid.length) % palette.length];
+
+      const direction: 1 | -1 = i % 2 === 0 ? 1 : -1;
+      const laneIndex: 0 | 1 = isCommercial ? 1 : i % 4 < 2 ? 0 : 1;
+      const baseCruise =
+        cid === 'semi_trailer'
+          ? 21.5 + (i % 3) * 1.4
+          : cid === 'box_truck'
+            ? 23.0 + (i % 3) * 1.5
+            : direction === 1
+              ? 25.5 + (i % 5) * 3.2
+              : 24.5 + (i % 4) * 3.0;
+
+      this.cars.push({
+        id: i + 1,
+        classId: cid,
+        spec,
+        paintColor: new THREE.Color(paintSpec.hex),
+        s: 65 + i * 21,
+        laneIndex,
+        laneD: direction * (laneIndex === 0 ? 1.85 : 5.05),
+        targetLaneD: direction * (laneIndex === 0 ? 1.85 : 5.05),
+        avoidOffset: 0,
+        avoidTimer: 0,
+        flashTimer: 0,
+        hazardTimer: 0,
+        laneChangeState: 'none',
+        pendingLaneIndex: laneIndex,
+        signalSide: 0,
+        signalTimer: 0,
+        speedMs: baseCruise,
+        cruiseSpeedMs: baseCruise,
+        accelMs2: 0,
+        isBraking: false,
+        direction,
+        wheelSpin: (i * 1.1) % (Math.PI * 2),
+        worldPos: new THREE.Vector3(),
+        roadQuat: new THREE.Quaternion(),
+        nearMissedCooldown: 0,
+        knockVel: new THREE.Vector3(),
+        knockSpinY: 0,
+        knockTimer: 0,
+      });
+    }
+  }
+
+  private computeLaneOffset(direction: 1 | -1, laneIndex: 0 | 1, halfWidth: number): number {
+    const fourLaneFactor = THREE.MathUtils.clamp((halfWidth - 5.5) / 1.5, 0, 1);
+    const twoLaneD = direction * 2.75;
+    const fourLaneD = direction * (laneIndex === 0 ? 1.85 : 5.05);
+    return THREE.MathUtils.lerp(twoLaneD, fourLaneD, fourLaneFactor);
+  }
+
+  public resetAround(playerS: number): void {
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
+      // Cluster first 6 vehicles within 35..140m ahead for natural pack presence on start/jump
+      car.s = i < 6 ? playerS + 34 + i * 21 : playerS + 145 + (i - 6) * 20;
+      const isCommercial = car.classId === 'box_truck' || car.classId === 'semi_trailer';
+      car.laneIndex = isCommercial ? 1 : i % 4 < 2 ? 0 : 1;
+      car.laneD = car.direction * (car.laneIndex === 0 ? 1.85 : 5.05);
+      car.targetLaneD = car.laneD;
+      car.avoidOffset = 0;
+      car.avoidTimer = 0;
+      car.flashTimer = 0;
+      car.hazardTimer = 0;
+      car.laneChangeState = 'none';
+      car.signalSide = 0;
+      car.signalTimer = 0;
+      car.speedMs = car.cruiseSpeedMs;
+      car.accelMs2 = 0;
+      car.isBraking = false;
+      car.nearMissedCooldown = 0;
+      car.knockTimer = 0;
+      car.knockVel.set(0, 0, 0);
+      car.knockSpinY = 0;
+    }
+  }
+
+  public getObstacles(): Array<{ s: number; laneD: number; speedMs: number; direction: 1 | -1 }> {
+    return this.cars.map((car) => ({
+      s: car.s,
+      laneD: car.laneD,
+      speedMs: car.speedMs,
+      direction: car.direction,
+    }));
+  }
+
+  public onOriginShift(shift: THREE.Vector3): void {
+    for (let i = 0; i < this.cars.length; i++) {
+      this.cars[i].worldPos.sub(shift);
+    }
+    this.visuals.onOriginShift(shift);
+  }
+
+  public getDrawCallCount(): number {
+    return this.visuals.getDrawCallCount();
+  }
+
+  private isLaneClearForSwitch(
+    car: NPCCar,
+    targetLaneIndex: 0 | 1,
+    halfWidth: number,
+    playerS: number
+  ): boolean {
+    const targetD = this.computeLaneOffset(car.direction, targetLaneIndex, halfWidth);
+    const playerGap = car.s - playerS;
+    if (car.direction === 1 && Math.abs(playerGap) < 34) {
+      return false;
+    }
+    for (let j = 0; j < this.cars.length; j++) {
+      const other = this.cars[j];
+      if (other === car || other.direction !== car.direction) continue;
+      if (Math.abs(other.laneD - targetD) > 1.75) continue;
+      const minClear = car.spec.halfLength + other.spec.halfLength + 14.0;
+      if (Math.abs(other.s - car.s) < minClear) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  public update(
+    dt: number,
+    playerS: number,
+    playerPos: THREE.Vector3,
+    playerVel: THREE.Vector3,
+    playerForward: THREE.Vector3,
+    playerRight: THREE.Vector3,
+    playerSpeedMs: number,
+    spline: RoadSpline
+  ): TrafficStepResult {
+    const safeDt = Math.min(0.05, Math.max(0.0001, dt));
+    this.simClockSec += safeDt;
+
+    const uEnv = WorldEnvironmentState.uniforms;
+    const nightFactor = uEnv.uNightFactor.value;
+    const wetness = uEnv.uWetness.value;
+    const rainBeading = THREE.MathUtils.clamp(wetness, 0, 1);
+    this.materials.updateDynamicSurfaces(this.simClockSec, rainBeading, Math.max(20, playerSpeedMs));
+
+    const blink15HzOn = Math.floor(this.simClockSec * 3.0) % 2 === 0;
+    this.visuals.beginFrame(safeDt, nightFactor, wetness);
+
+    const nearMissEvents: Array<{ speedKmh: number; pan: number }> = [];
+    let slipstreamStrength = 0;
+    let collisionImpulse = 0;
+    const collisionOffset = new THREE.Vector3();
+    const collisionVelDelta = new THREE.Vector3();
+    const minimapDots: MinimapTrafficDot[] = [];
+
+    const minS = Math.max(spline.getMinS() + 12, playerS - 110);
+    const maxS = Math.min(spline.getMaxS() - 28, playerS + 520);
+
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
+      car.nearMissedCooldown = Math.max(0, car.nearMissedCooldown - safeDt);
+      car.avoidTimer = Math.max(0, car.avoidTimer - safeDt);
+      car.flashTimer = Math.max(0, car.flashTimer - safeDt);
+      car.hazardTimer = Math.max(0, car.hazardTimer - safeDt);
+
+      // Recycle out-of-range vehicles smoothly cleanly ahead of traffic horizon
+      if (car.s < minS || car.s > maxS) {
+        car.s =
+          car.direction === 1
+            ? playerS + 230 + (i % 7) * 28
+            : playerS + 290 + (i % 6) * 28;
+        car.s = Math.min(maxS - 12, Math.max(minS + 24, car.s));
+        car.knockTimer = 0;
+        car.knockVel.set(0, 0, 0);
+        car.knockSpinY = 0;
+        car.hazardTimer = 0;
+        car.flashTimer = 0;
+        car.avoidOffset = 0;
+        car.laneChangeState = 'none';
+        car.signalSide = 0;
+        car.speedMs = car.cruiseSpeedMs;
+      }
+
+      spline.sampleAtS(car.s, this.sampleTmp);
+      const halfWidth = this.sampleTmp.halfWidth ?? 7.0;
+      const fourLaneFactor = THREE.MathUtils.clamp((halfWidth - 5.5) / 1.5, 0, 1);
+
+      // 1. Intelligent Driver Model (IDM) Following & Overtaking
+      let leadCar: NPCCar | null = null;
+      let minBumperGap = Infinity;
+
+      for (let j = 0; j < this.cars.length; j++) {
+        if (i === j) continue;
+        const other = this.cars[j];
+        if (other.direction !== car.direction) continue;
+        if (Math.abs(other.laneD - car.laneD) > 1.75) continue;
+        const centerDist = (other.s - car.s) * car.direction;
+        if (centerDist > 0) {
+          const bumperGap = centerDist - car.spec.halfLength - other.spec.halfLength;
+          if (bumperGap < minBumperGap) {
+            minBumperGap = bumperGap;
+            leadCar = other;
+          }
+        }
+      }
+
+      // Initiate 1.5s pre-lane-change amber turn signal when catching a slower lead vehicle
+      if (
+        fourLaneFactor > 0.72 &&
+        car.laneChangeState === 'none' &&
+        car.knockTimer <= 0 &&
+        car.hazardTimer <= 0 &&
+        leadCar !== null &&
+        minBumperGap < 46 &&
+        car.cruiseSpeedMs - leadCar.speedMs > 2.2
+      ) {
+        const altLane: 0 | 1 = car.laneIndex === 0 ? 1 : 0;
+        if (this.isLaneClearForSwitch(car, altLane, halfWidth, playerS)) {
+          car.laneChangeState = 'signaling';
+          car.pendingLaneIndex = altLane;
+          car.signalSide = altLane < car.laneIndex ? -1 : 1;
+          car.signalTimer = 1.5;
+        }
+      }
+
+      if (car.laneChangeState === 'signaling') {
+        car.signalTimer -= safeDt;
+        if (fourLaneFactor < 0.55) {
+          car.laneChangeState = 'none';
+          car.signalSide = 0;
+        } else if (car.signalTimer <= 0) {
+          if (this.isLaneClearForSwitch(car, car.pendingLaneIndex, halfWidth, playerS)) {
+            car.laneIndex = car.pendingLaneIndex;
+            car.laneChangeState = 'changing';
+          } else {
+            car.laneChangeState = 'none';
+            car.signalSide = 0;
+          }
+        }
+      }
+
+      car.targetLaneD = this.computeLaneOffset(car.direction, car.laneIndex, halfWidth);
+      if (car.avoidTimer <= 0) {
+        car.avoidOffset = THREE.MathUtils.lerp(car.avoidOffset, 0, 1 - Math.exp(-3.5 * safeDt));
+      }
+      const prevLaneD = car.laneD;
+      const desiredD = car.targetLaneD + car.avoidOffset;
+      car.laneD = THREE.MathUtils.lerp(car.laneD, desiredD, 1 - Math.exp(-2.8 * safeDt));
+      const lateralVelRight = ((car.laneD - prevLaneD) / safeDt) * car.direction;
+
+      if (car.laneChangeState === 'changing' && Math.abs(car.laneD - car.targetLaneD) < 0.16) {
+        car.laneChangeState = 'none';
+        car.signalSide = 0;
+      }
+
+      const v0 = car.hazardTimer > 0 ? car.cruiseSpeedMs * 0.52 : car.cruiseSpeedMs;
+      const v = Math.max(0, car.speedMs);
+      const maxAccel = 2.6;
+      const comfortDecel = 3.8;
+      let idmAccel = maxAccel * (1 - Math.pow(v / Math.max(4, v0), 4));
+
+      if (leadCar !== null && minBumperGap < 68) {
+        const dv = v - leadCar.speedMs;
+        const s0 = 4.6;
+        const T = 1.35;
+        const sStar =
+          s0 + Math.max(0, v * T + (v * dv) / (2 * Math.sqrt(maxAccel * comfortDecel)));
+        const safeGap = Math.max(0.8, minBumperGap);
+        idmAccel -= maxAccel * Math.pow(sStar / safeGap, 2);
+      }
+
+      car.accelMs2 = THREE.MathUtils.clamp(idmAccel, -7.8, 2.8);
+      car.isBraking = car.accelMs2 < -1.05 || car.hazardTimer > 0;
+      car.speedMs = THREE.MathUtils.clamp(car.speedMs + car.accelMs2 * safeDt, 4.0, 44.0);
+
+      car.s += car.direction * car.speedMs * safeDt;
+      car.s = Math.max(spline.getMinS() + 6, Math.min(spline.getMaxS() - 6, car.s));
+
+      // Re-sample road position & orientation frame
+      spline.sampleAtS(car.s, this.sampleTmp);
+      car.worldPos
+        .copy(this.sampleTmp.pos)
+        .addScaledVector(this.sampleTmp.right, car.laneD);
+
+      if (car.knockTimer > 0) {
+        car.knockTimer = Math.max(0, car.knockTimer - safeDt);
+        car.worldPos.addScaledVector(car.knockVel, safeDt * 1.8);
+        car.knockVel.multiplyScalar(Math.exp(-3.4 * safeDt));
+      }
+
+      this.tmpFwd.copy(this.sampleTmp.tangent).multiplyScalar(car.direction).normalize();
+      this.tmpUp.copy(this.sampleTmp.normal).normalize();
+      this.tmpRight.crossVectors(this.tmpFwd, this.tmpUp).normalize();
+      this.tmpUp.crossVectors(this.tmpRight, this.tmpFwd).normalize();
+
+      this.tmpNegFwd.copy(this.tmpFwd).negate();
+      this.tmpMat4.makeBasis(this.tmpRight, this.tmpUp, this.tmpNegFwd);
+      car.roadQuat.setFromRotationMatrix(this.tmpMat4);
+
+      if (car.knockTimer > 0) {
+        this.tmpQuat.setFromAxisAngle(this.tmpYAxis, car.knockSpinY * (1.2 - car.knockTimer));
+        car.roadQuat.multiply(this.tmpQuat);
+      } else if (car.laneChangeState === 'changing') {
+        const yawNudge = THREE.MathUtils.clamp(-lateralVelRight * 0.025, -0.1, 0.1);
+        this.tmpQuat.setFromAxisAngle(this.tmpYAxis, yawNudge);
+        car.roadQuat.multiply(this.tmpQuat);
+      }
+
+      car.wheelSpin -= (car.speedMs / Math.max(0.25, car.spec.meanWheelRadius)) * safeDt;
+
+      // 2. Player Collision, Near-Miss & Slipstream Checks
+      this.tmpRel.subVectors(playerPos, car.worldPos);
+      const distSq = this.tmpRel.x * this.tmpRel.x + this.tmpRel.z * this.tmpRel.z;
+
+      if (distSq < 240 * 240) {
+        const localRight = -this.tmpRel.dot(playerRight);
+        const localFwd = -this.tmpRel.dot(playerForward);
+        minimapDots.push({
+          x: THREE.MathUtils.clamp(localRight / 140, -1, 1),
+          y: THREE.MathUtils.clamp(localFwd / 220, -1, 1),
+          oncoming: car.direction === -1,
+        });
+      }
+
+      const relAlongCarFwd = this.tmpRel.dot(this.tmpFwd);
+      const relAlongCarRight = this.tmpRel.dot(this.tmpRight);
+      const halfLBound = car.spec.halfLength + 2.25;
+      const halfWBound = car.spec.halfWidth + 0.98;
+      const penX = halfWBound - Math.abs(relAlongCarRight);
+      const penZ = halfLBound - Math.abs(relAlongCarFwd);
+
+      if (Math.abs(this.tmpRel.y) < car.spec.height + 0.6 && penX > 0 && penZ > 0) {
+        if (penX < penZ) {
+          this.tmpPushDir.copy(this.tmpRight).multiplyScalar(relAlongCarRight >= 0 ? 1 : -1);
+        } else {
+          this.tmpPushDir.copy(this.tmpFwd).multiplyScalar(relAlongCarFwd >= 0 ? 1 : -1);
+        }
+        const overlap = Math.min(penX, penZ);
+        collisionOffset.addScaledVector(this.tmpPushDir, overlap);
+
+        this.tmpCarVel.copy(this.tmpFwd).multiplyScalar(car.speedMs);
+        this.tmpRelVel.subVectors(playerVel, this.tmpCarVel);
+        const vn = this.tmpRelVel.dot(this.tmpPushDir);
+        if (vn < 0) {
+          const massRatio =
+            car.classId === 'semi_trailer' ? 0.92 : car.classId === 'box_truck' ? 0.82 : 0.72;
+          const impulse = -vn * massRatio;
+          collisionImpulse = Math.max(collisionImpulse, impulse);
+          collisionVelDelta.addScaledVector(this.tmpPushDir, impulse * 1.15);
+
+          const npcKnockFactor =
+            car.classId === 'semi_trailer' ? 0.25 : car.classId === 'box_truck' ? 0.6 : 1.35;
+          car.knockVel.addScaledVector(this.tmpPushDir, -impulse * npcKnockFactor);
+          car.knockSpinY = (Math.random() - 0.5) * (car.classId === 'semi_trailer' ? 0.8 : 4.2);
+          car.knockTimer = 1.25;
+          car.hazardTimer = 5.5;
+          car.speedMs *= 0.58;
+        }
+      } else {
+        const nearMissX = halfWBound + 1.85;
+        const nearMissZ = halfLBound + 1.4;
+        if (
+          car.nearMissedCooldown <= 0 &&
+          Math.abs(this.tmpRel.y) < 2.6 &&
+          Math.abs(relAlongCarRight) < nearMissX &&
+          Math.abs(relAlongCarFwd) < nearMissZ &&
+          playerSpeedMs > 28
+        ) {
+          car.nearMissedCooldown = 4.0;
+          const pan = THREE.MathUtils.clamp(-this.tmpRel.dot(playerRight) / 3.5, -1, 1);
+          nearMissEvents.push({ speedKmh: playerSpeedMs * 3.6, pan });
+          car.avoidOffset = (relAlongCarRight >= 0 ? -1 : 1) * 0.36;
+          car.avoidTimer = 1.6;
+          car.flashTimer = 0.55;
+        } else if (
+          car.direction === 1 &&
+          car.flashTimer <= 0 &&
+          playerSpeedMs > car.speedMs + 14 &&
+          car.s - playerS > 8 &&
+          car.s - playerS < 34 &&
+          Math.abs(this.tmpRel.dot(this.tmpRight)) < 2.2
+        ) {
+          car.avoidOffset = car.laneIndex === 0 ? 0.3 : -0.3;
+          car.avoidTimer = 1.2;
+        }
+      }
+
+      if (car.direction === 1 && playerSpeedMs > 24) {
+        const bumperAhead = car.s - playerS - car.spec.halfLength;
+        if (bumperAhead > 3.5 && bumperAhead < 46) {
+          const latGap = Math.abs(this.tmpRel.dot(this.tmpRight));
+          if (latGap < car.spec.halfWidth + 1.05) {
+            const strength =
+              (1 - (bumperAhead - 3.5) / 42.5) * (1 - latGap / (car.spec.halfWidth + 1.05));
+            slipstreamStrength = Math.max(slipstreamStrength, strength);
+          }
+        }
+      }
+
+      // 3. Submit to Instanced High-Detail TrafficVisualController
+      const lightsOn = nightFactor > 0.24 || this.sampleTmp.isTunnel || wetness > 0.2;
+      const isFlashing = car.flashTimer > 0 && Math.floor(car.flashTimer * 12) % 2 === 0;
+      const camDistSq = playerPos.distanceToSquared(car.worldPos);
+
+      this.visuals.pushVehicle({
+        vehicleId: car.id,
+        classId: car.classId,
+        paintColor: car.paintColor,
+        worldPos: car.worldPos,
+        roadQuat: car.roadQuat,
+        wheelSpin: car.wheelSpin,
+        accelMs2: car.accelMs2,
+        speedMs: car.speedMs,
+        lateralVelMs: lateralVelRight,
+        lightsOn,
+        braking: car.isBraking,
+        flash: isFlashing,
+        blinkOn: blink15HzOn,
+        signalSide: car.signalSide,
+        hazard: car.hazardTimer > 0,
+        inTunnel: this.sampleTmp.isTunnel,
+        distSq: camDistSq,
+      });
+    }
+
+    this.visuals.commitFrame();
+
+    return {
+      nearMissEvents,
+      slipstreamStrength,
+      collisionImpulse,
+      collisionOffset,
+      collisionVelDelta,
+      minimapDots,
+    };
+  }
+
+  public dispose(): void {
+    this.container.removeFromParent();
+    this.visuals.dispose();
+    for (const model of Object.values(this.models)) {
+      model.dispose();
+    }
+    this.materials.dispose();
+  }
+}
