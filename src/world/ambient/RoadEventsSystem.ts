@@ -679,9 +679,10 @@ export class RoadEventsSystem {
   private readonly zoneSlots: ZoneSlot[] = [];
 
   // Pooled 14-per-zone Knockable Cones
-  private readonly coneGeo: THREE.BufferGeometry;
+  private coneGeo: THREE.BufferGeometry;
   private readonly coneMat: THREE.MeshStandardMaterial;
   private readonly coneInst: THREE.InstancedMesh;
+  private readonly extraConeMaterials: THREE.Material[] = [];
   private knockedConesCount = 0;
 
   // Working Tunnel & Gantry Signals
@@ -1679,6 +1680,24 @@ export class RoadEventsSystem {
     }
   }
 
+  public upgradeWithBlenderAssets(
+    registry: import('../../engine/assets/BlenderAssetRegistry').BlenderAssetRegistry
+  ): void {
+    const merged = registry.extractMultiMaterialMerged('prop-traffic-cone');
+    if (!merged) return;
+    // Match buildTrafficConeGeometry(): shift COM down by -0.24m so base sits on road and spins cleanly
+    merged.geometry.translate(0, -0.24, 0);
+    merged.geometry.computeBoundingBox();
+    merged.geometry.computeBoundingSphere();
+    const oldGeo = this.coneGeo;
+    this.coneGeo = merged.geometry;
+    this.coneInst.geometry = merged.geometry;
+    this.coneInst.material =
+      merged.materials.length === 1 ? merged.materials[0] : merged.materials;
+    this.extraConeMaterials.push(...merged.materials);
+    oldGeo.dispose();
+  }
+
   public dispose(): void {
     this.container.removeFromParent();
 
@@ -1701,6 +1720,7 @@ export class RoadEventsSystem {
     this.coneInst.dispose();
     this.coneGeo.dispose();
     this.coneMat.dispose();
+    for (const m of this.extraConeMaterials) m.dispose();
 
     this.signalHousingInst.dispose();
     this.signalHousingGeo.dispose();

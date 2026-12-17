@@ -21,7 +21,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { ControlInputs, InputAction } from '../../physics/InputManager';
+import type { ControlInputs, InputAction } from '../../physics/CannonPhysicsContract';
 import type { TelemetrySnapshot, TuningConfig, WorldSettings } from '../../types/sim';
 import { GyroController, type GyroPermissionState } from './GyroController';
 import { TouchControls, triggerHaptic, type SteerMode } from './TouchControls';

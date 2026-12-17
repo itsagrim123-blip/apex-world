@@ -9,6 +9,7 @@
     "preview": "vite preview --port 4173"
   },
   "dependencies": {
+    "cannon-es": "^0.20.0",
     "lucide-react": "^0.511.0",
     "postprocessing": "^6.37.3",
     "react": "^19.1.0",

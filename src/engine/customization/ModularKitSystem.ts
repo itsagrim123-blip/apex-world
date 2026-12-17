@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BlenderAssetRegistry } from '../assets/BlenderAssetRegistry';
 import {
   DEFAULT_CUSTOMIZATION,
   type BodyKitId,
@@ -1152,6 +1153,38 @@ export class ModularKitSystem {
     this.handles.factoryWingGroup.visible = wing === 'active_flush';
     this.swanNeckWingGroup.visible = wing === 'swan_neck_gt';
     this.ducktailGroup.visible = wing === 'ducktail';
+
+    const custom = this.handles.getCustomModelGroup();
+    if (!custom) return;
+
+    const activeSpoiler = custom.getObjectByName('Active_Spoiler');
+    if (activeSpoiler) {
+      activeSpoiler.visible = wing === 'active_flush';
+    }
+
+    let gt3Node = custom.getObjectByName('Blender_Garage_Wing_GT3');
+    if (!gt3Node && wing === 'swan_neck_gt') {
+      const cloned = BlenderAssetRegistry.instance.cloneTemplate('garage-wing-gt3');
+      if (cloned) {
+        gt3Node = cloned.group;
+        gt3Node.name = 'Blender_Garage_Wing_GT3';
+        gt3Node.position.set(0, 0.80, 2.02);
+        custom.add(gt3Node);
+      }
+    }
+    if (gt3Node) gt3Node.visible = wing === 'swan_neck_gt';
+
+    let duckNode = custom.getObjectByName('Blender_Garage_Wing_Ducktail');
+    if (!duckNode && wing === 'ducktail') {
+      const cloned = BlenderAssetRegistry.instance.cloneTemplate('garage-wing-ducktail');
+      if (cloned) {
+        duckNode = cloned.group;
+        duckNode.name = 'Blender_Garage_Wing_Ducktail';
+        duckNode.position.set(0, 0.80, 2.06);
+        custom.add(duckNode);
+      }
+    }
+    if (duckNode) duckNode.visible = wing === 'ducktail';
   }
 
   private applyWheelStyle(style: WheelStyleId): void {
@@ -1173,6 +1206,49 @@ export class ModularKitSystem {
       } else {
         ws.rig.rimMat.color.setHex(0xc2c9d6);
         ws.rig.rimMat.roughness = 0.14;
+      }
+    }
+
+    const custom = this.handles.getCustomModelGroup();
+    if (!custom) return;
+    const styleAssetMap: Partial<Record<WheelStyleId, string>> = {
+      five_spoke: 'garage-wheel-5spoke',
+      turbofan: 'garage-wheel-turbofan',
+      deep_dish: 'garage-wheel-mesh',
+    };
+    const chosenAsset = styleAssetMap[style] ?? null;
+    for (const wName of ['Wheel_FL', 'Wheel_FR', 'Wheel_RL', 'Wheel_RR'] as const) {
+      const wheelNode = custom.getObjectByName(wName);
+      if (!wheelNode) continue;
+      const isLeft = wName === 'Wheel_FL' || wName === 'Wheel_RL';
+      const isRear = wName === 'Wheel_RL' || wName === 'Wheel_RR';
+
+      // Hide/show original Wheel_Custom mesh children vs Blender Garage Wheel swap
+      for (const ch of wheelNode.children) {
+        if (ch.name.startsWith('Blender_Garage_Wheel_')) {
+          ch.visible = ch.name === `Blender_Garage_Wheel_${style}`;
+        }
+      }
+      if (wheelNode instanceof THREE.Mesh) {
+        // Store original geometry/material once on userData so multi_mesh restores cleanly
+        if (!wheelNode.userData._origGeo) {
+          wheelNode.userData._origGeo = wheelNode.geometry;
+          wheelNode.userData._origMat = wheelNode.material;
+        }
+        if (chosenAsset) {
+          const part = BlenderAssetRegistry.instance.extractMultiMaterialMerged(chosenAsset);
+          if (part) {
+            const scaleR = isRear ? 0.36 / 0.33 : 0.345 / 0.33;
+            const scaleW = isRear ? 0.315 / 0.26 : 0.265 / 0.26;
+            wheelNode.geometry = part.geometry;
+            wheelNode.material = part.materials;
+            wheelNode.scale.set(isLeft ? scaleW : -scaleW, scaleR, scaleR);
+          }
+        } else if (wheelNode.userData._origGeo) {
+          wheelNode.geometry = wheelNode.userData._origGeo as THREE.BufferGeometry;
+          wheelNode.material = wheelNode.userData._origMat as THREE.Material | THREE.Material[];
+          wheelNode.scale.set(1, 1, 1);
+        }
       }
     }
   }
@@ -1264,6 +1340,35 @@ export class ModularKitSystem {
       paintMat.sheenColor.set(paintColor).offsetHSL(0.16, 0.15, 0.14);
     }
     paintMat.needsUpdate = true;
+
+    const custom = this.handles.getCustomModelGroup();
+    if (custom) {
+      custom.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if (!m) continue;
+          if (/paint_player|paint_body/i.test(m.name) || /paint_body/i.test(mesh.name)) {
+            const std = m as THREE.MeshStandardMaterial;
+            std.color.copy(paintMat.color);
+            std.metalness = paintMat.metalness;
+            std.roughness = paintMat.roughness;
+            if ((std as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
+              const pm = std as THREE.MeshPhysicalMaterial;
+              pm.clearcoat = paintMat.clearcoat;
+              pm.clearcoatRoughness = paintMat.clearcoatRoughness;
+              pm.iridescence = paintMat.iridescence;
+              pm.iridescenceIOR = paintMat.iridescenceIOR;
+              pm.iridescenceThicknessRange = paintMat.iridescenceThicknessRange;
+            }
+            std.needsUpdate = true;
+          } else if (/brake_caliper/i.test(m.name) || /caliper/i.test(mesh.name)) {
+            (m as THREE.MeshStandardMaterial).color.copy(this.handles.caliperMat.color);
+          }
+        }
+      });
+    }
   }
 
   private applyUnderglow(enabled: boolean, colorHex: string, rideHeightOffset: number): void {

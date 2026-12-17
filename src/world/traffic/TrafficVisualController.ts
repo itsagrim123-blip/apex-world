@@ -44,6 +44,7 @@ interface ClassInstancedBatch {
   glassInst: THREE.InstancedMesh;
   chromeInst: THREE.InstancedMesh;
   lensCoverInst: THREE.InstancedMesh;
+  extraInsts: THREE.InstancedMesh[];
   hasTrimGeo: boolean;
   hasGlassGeo: boolean;
   hasChromeGeo: boolean;
@@ -195,6 +196,7 @@ export class TrafficVisualController {
         glassInst,
         chromeInst,
         lensCoverInst,
+        extraInsts: [],
         hasTrimGeo: hasRenderableGeometry(spec.trimMatGeo),
         hasGlassGeo: hasRenderableGeometry(spec.glassGeo),
         hasChromeGeo: hasRenderableGeometry(spec.chromeGeo),
@@ -468,6 +470,9 @@ export class TrafficVisualController {
     if (batch.hasGlassGeo) batch.glassInst.setMatrixAt(cIdx, this.tmpSprungWorldMat);
     if (!this.mobileSimplify && batch.hasChromeGeo) batch.chromeInst.setMatrixAt(cIdx, this.tmpSprungWorldMat);
     if (!this.mobileSimplify && batch.hasLensGeo) batch.lensCoverInst.setMatrixAt(cIdx, this.tmpSprungWorldMat);
+    for (let ei = 0; ei < batch.extraInsts.length; ei++) {
+      batch.extraInsts[ei].setMatrixAt(cIdx, this.tmpSprungWorldMat);
+    }
 
     batch.count++;
 
@@ -546,6 +551,9 @@ export class TrafficVisualController {
       this.commitPool(batch.glassInst, batch.hasGlassGeo ? cnt : 0);
       this.commitPool(batch.chromeInst, !this.mobileSimplify && batch.hasChromeGeo ? cnt : 0);
       this.commitPool(batch.lensCoverInst, !this.mobileSimplify && batch.hasLensGeo ? cnt : 0);
+      for (let ei = 0; ei < batch.extraInsts.length; ei++) {
+        this.commitPool(batch.extraInsts[ei], cnt);
+      }
     }
 
     this.commitPool(this.tireInst, this.tireCount);
@@ -585,6 +593,9 @@ export class TrafficVisualController {
       if (batch.glassInst.count > 0 && batch.glassInst.visible) calls++;
       if (batch.chromeInst.count > 0 && batch.chromeInst.visible) calls++;
       if (batch.lensCoverInst.count > 0 && batch.lensCoverInst.visible) calls++;
+      for (let ei = 0; ei < batch.extraInsts.length; ei++) {
+        if (batch.extraInsts[ei].count > 0 && batch.extraInsts[ei].visible) calls++;
+      }
     }
     if (this.tireInst.count > 0 && this.tireInst.visible) calls++;
     for (const rimIm of this.rimInsts.values()) {
@@ -595,6 +606,42 @@ export class TrafficVisualController {
     if (this.contactShadowInst.count > 0 && this.contactShadowInst.visible) calls++;
     calls += this.lightsFX.getDrawCallCount();
     return calls;
+  }
+
+  public refreshClassFromSpec(
+    classId: NPCVehicleClassId,
+    extraParts?: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material }>
+  ): void {
+    const spec = this.models[classId];
+    const batch = this.classBatches.get(classId);
+    if (!spec || !batch) return;
+
+    batch.bodyPaintInst.geometry = spec.bodyPaintGeo;
+    batch.trimInst.geometry = spec.trimMatGeo;
+    batch.glassInst.geometry = spec.glassGeo;
+    batch.chromeInst.geometry = spec.chromeGeo;
+    batch.lensCoverInst.geometry = spec.lensCoverGeo;
+
+    batch.hasTrimGeo = hasRenderableGeometry(spec.trimMatGeo);
+    batch.hasGlassGeo = hasRenderableGeometry(spec.glassGeo);
+    batch.hasChromeGeo = hasRenderableGeometry(spec.chromeGeo);
+    batch.hasLensGeo = hasRenderableGeometry(spec.lensCoverGeo);
+
+    for (const oldExtra of batch.extraInsts) {
+      oldExtra.removeFromParent();
+      oldExtra.geometry.dispose();
+    }
+    batch.extraInsts = [];
+    if (extraParts) {
+      for (const ep of extraParts) {
+        if (!hasRenderableGeometry(ep.geometry)) continue;
+        const im = this.createInstMesh(ep.geometry, ep.material, this.perClassCapacity, {
+          castShadow: true,
+          receiveShadow: true,
+        });
+        batch.extraInsts.push(im);
+      }
+    }
   }
 
   public dispose(): void {

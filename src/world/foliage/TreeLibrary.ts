@@ -8,7 +8,8 @@ export type TreeSpeciesId =
   | 'fan_palm'
   | 'desert_saguaro'
   | 'desert_juniper'
-  | 'urban_maple';
+  | 'urban_maple'
+  | 'coastal_shrub';
 
 export interface TreeArchetype {
   id: TreeSpeciesId;
@@ -729,7 +730,7 @@ function buildLeafCard(params: {
   return geo;
 }
 
-function applyTreeWindMaterialShader(
+export function applyTreeWindMaterialShader(
   mat: THREE.MeshStandardMaterial,
   swayScale: number,
   flutterScale: number,
@@ -1437,6 +1438,7 @@ export function createTreeLibrary(): TreeLibrarySet {
     desert_saguaro: buildDesertSaguaro(saguaroMat),
     desert_juniper: buildDesertJuniper(cypressBarkMat, juniperLeafMat),
     urban_maple: buildUrbanMaple(urbanBarkMat, mapleLeafMat),
+    coastal_shrub: buildDesertJuniper(cypressBarkMat, juniperLeafMat),
   };
 
   const allTex = [

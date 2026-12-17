@@ -1,6 +1,34 @@
 import * as THREE from 'three';
 import type { SurfaceType } from '../types/sim';
-import type { SurfaceHit, WorldSurfaceSampler } from '../physics/VehiclePhysics';
+
+export interface SurfaceHit {
+  hit: boolean;
+  point: THREE.Vector3;
+  normal: THREE.Vector3;
+  surface: SurfaceType;
+  roadHalfWidth: number;
+  signedLateralOffset: number;
+  splineS: number;
+  inTunnel: boolean;
+  roadTangent: THREE.Vector3;
+}
+
+export interface WorldSurfaceSampler {
+  sampleBelow(worldX: number, worldY: number, worldZ: number, hintS: number): SurfaceHit;
+  sampleGuardrailContact(
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+    hintS: number,
+    radialMargin?: number
+  ): {
+    collided: boolean;
+    pushNormal: THREE.Vector3;
+    penetration: number;
+    roadTangent: THREE.Vector3;
+    splineS: number;
+  };
+}
 import { WorldEnvironmentState } from './WorldEnvironmentState';
 import {
   getRoadSampleAtZ,

@@ -57,7 +57,14 @@ import {
   setActiveBuildSlot,
 } from './customization/ModularKitSystem';
 import { ModeManager } from '../modes/ModeManager';
-import { InputManager, type ControlInputs, type InputAction } from '../physics/InputManager';
+import { VehicleInputRouter, type ControlInputs, type InputAction } from '../physics/VehicleInputRouter';
+import { CannonWorldManager } from '../physics/CannonWorldManager';
+import { CannonCarPhysics } from '../physics/CannonCarPhysics';
+import { CannonRoadColliders, type TrafficObstacleInput } from '../physics/CannonRoadColliders';
+import type { VehicleControlInput, WaterSprayImpulseEvent } from '../physics/CannonPhysicsContract';
+import { buildAudioFrameInput } from '../physics/PowertrainTelemetry';
+import { CannonCarVisualSync } from './car/CannonCarVisualSync';
+import { ChaseCameraController } from './camera/ChaseCameraController';
 import { SurfaceReactionFX } from './vfx/SurfaceReactionFX';
 import { LivingWorldDirector } from '../world/ambient/LivingWorldDirector';
 import { RoadEventsSystem } from '../world/ambient/RoadEventsSystem';
@@ -68,19 +75,18 @@ import {
   type TierBudget,
 } from './DeviceProfile';
 import { RendererOptimizer } from './RendererOptimizer';
-import { VehiclePhysics } from '../physics/VehiclePhysics';
 import { createSupercarVisuals, type SupercarVisuals } from '../vehicle/SupercarBuilder';
 import { loadCustomGlbCar, type LoadedCustomCar } from '../vehicle/CustomGlbLoader';
 import { VfxManager } from '../vehicle/VfxManager';
 import { RoadSpline } from '../world/RoadSpline';
 import { NaturalWorldManager } from '../world/terrain/NaturalWorldManager';
 import { BuiltWorldManager } from '../world/road/BuiltWorldManager';
+import { BlenderAssetRegistry } from './assets/BlenderAssetRegistry';
 import { NPCTrafficSystem } from '../world/traffic/NPCTrafficSystem';
 import { RainSystem } from '../world/RainSystem';
 import { VolumetricCloudSystem } from '../world/clouds/VolumetricCloudSystem';
 import { CloudEnvironmentProbe } from '../world/clouds/CloudWorldCoupling';
 import { InteractiveWaveSim, type WaveImpulse } from '../world/water/InteractiveWaveSim';
-import type { WaterSprayEvent } from '../physics/WaterPhysics';
 import { WorldEnvironmentState } from '../world/WorldEnvironmentState';
 import { getBiomeBlend, type BiomeWeights } from '../world/WorldQuery';
 import { sampleBiomeBlend } from '../world/Biomes';
@@ -93,6 +99,7 @@ export class GameEngine {
   private readonly post: FilmicOpticalPipeline;
   private readonly sky: SkyAtmosphere;
   private readonly cameraRig: CameraRig;
+  private readonly cameraCtrl: ChaseCameraController;
   private readonly photoController: PhotoModeController;
   private readonly contactShadow: VehicleContactShadowHandle;
   private readonly paintAndRain: PaintFlakeAndRainSystem;
@@ -103,13 +110,18 @@ export class GameEngine {
   private readonly cloudProbe: CloudEnvironmentProbe;
   private readonly interactiveWaves: InteractiveWaveSim;
   private readonly frameWaveImpulses: WaveImpulse[] = [];
-  private readonly frameWaterSpray: WaterSprayEvent[] = [];
+  private readonly frameWaterSpray: WaterSprayImpulseEvent[] = [];
   private reflectionHideObjs: THREE.Object3D[] = [];
   private readonly studioSunColor = new THREE.Color('#e2ecff');
   private readonly floatingOrigin = new FloatingOrigin(1000);
-  private readonly input = new InputManager();
-  private readonly physics = new VehiclePhysics();
+  private readonly input = new VehicleInputRouter();
+  private readonly cannonWorld = new CannonWorldManager();
+  private readonly roadColliders = new CannonRoadColliders(this.cannonWorld, {
+    trafficPoolSize: 28,
+  });
+  private readonly physics = new CannonCarPhysics(this.cannonWorld);
   private readonly supercar: SupercarVisuals;
+  private carVisualSync!: CannonCarVisualSync;
   private readonly vfx: VfxManager;
   private readonly spline = new RoadSpline();
   private readonly naturalWorld: NaturalWorldManager;
@@ -131,17 +143,27 @@ export class GameEngine {
   private readonly tmpAbsCarPos = new THREE.Vector3();
   private readonly tmpEulerCar = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly tmpDrawSize = new THREE.Vector2();
-  private readonly tmpWheelWorldPositions: [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3] = [
-    new THREE.Vector3(),
-    new THREE.Vector3(),
-    new THREE.Vector3(),
-    new THREE.Vector3(),
-  ];
-  private readonly tmpWheelOffroad: [boolean, boolean, boolean, boolean] = [false, false, false, false];
-  private lastScrapeIntensity = 0;
-  private hasScrapeContact = false;
-  private readonly lastScrapeContact = new THREE.Vector3();
-  private readonly lastScrapeNormal = new THREE.Vector3();
+  private readonly trafficObstaclePool: TrafficObstacleInput[] = Array.from({ length: 28 }, () => ({
+    position: new THREE.Vector3(),
+    quaternion: new THREE.Quaternion(),
+    halfExtents: new THREE.Vector3(0.95, 0.72, 2.25),
+    velocity: new THREE.Vector3(),
+  }));
+  private readonly trafficObstacleList: TrafficObstacleInput[] = [];
+  private readonly vehicleInputScratch: VehicleControlInput = {
+    throttle: 0,
+    brake: 0,
+    steer: 0,
+    handbrake: false,
+    nitro: false,
+    reset: false,
+  };
+  private readonly audioFrameScratch = buildAudioFrameInput(
+    this.physics.getTelemetry(),
+    null,
+    { throttle: 0, paused: false, surface: 'dry_asphalt', isWet: false, isRaining: false, rainIntensity: 0 }
+  );
+  private lastSlipstreamStrength = 0;
   private readonly tmpWorldBiome: BiomeWeights = {
     coastal: 1,
     alpine: 0,
@@ -175,17 +197,15 @@ export class GameEngine {
   private customizationDirty = true;
   private modeState!: ModeStateSnapshot;
   private lastBestDriftForRun = 0;
-  private photoWheelSpinAccum = 0;
   private realTimeSec = 0;
 
   private customCar: LoadedCustomCar | null = null;
   private headlightsManualOverride: boolean | null = null;
   private isPausedPhoto = false;
 
-  // Fixed-timestep loop state
+  // Loop timing state
   private rafId = 0;
   private lastFrameMs = 0;
-  private physicsAccum = 0;
   private simTimeSec = 0;
   private fpsFrames = 0;
   private fpsTimer = 0;
@@ -254,6 +274,16 @@ export class GameEngine {
 
     const aspect = (container.clientWidth || window.innerWidth) / Math.max(1, container.clientHeight || window.innerHeight);
     this.cameraRig = new CameraRig(aspect, this.renderer.domElement);
+    this.cameraCtrl = new ChaseCameraController({
+      camera: this.cameraRig.camera,
+      cameraRig: this.cameraRig,
+      domElement: this.renderer.domElement,
+      getSurfaceHeightAt: (x, z) => {
+        const tel = this.physics.getTelemetry();
+        const hit = this.spline.sampleBelow(x, 12, z, tel.splineS);
+        return hit.hit ? hit.point.y : tel.position.y;
+      },
+    });
     this.post = new FilmicOpticalPipeline(
       this.renderer,
       this.scene,
@@ -367,14 +397,22 @@ export class GameEngine {
     this.modeManager = new ModeManager(this.scene);
     this.vfx = new VfxManager(this.scene, this.textures);
     this.rain = new RainSystem(this.scene);
+    this.carVisualSync = new CannonCarVisualSync({
+      supercar: this.supercar,
+      contactShadow: this.contactShadow,
+      vfx: this.vfx,
+      tireSpray: this.tireSpray,
+      surfaceReactionFX: this.surfaceReactionFX,
+    });
 
     this.photoController = new PhotoModeController({
       camera: this.cameraRig.camera,
       domElement: this.renderer.domElement,
       initialSettings: this.photoSettings,
       getSurfaceHeightAt: (x, z) => {
-        const hit = this.spline.sampleBelow(x, 12, z, this.physics.splineS);
-        return hit.hit ? hit.point.y : this.physics.position.y;
+        const tel = this.physics.getTelemetry();
+        const hit = this.spline.sampleBelow(x, 12, z, tel.splineS);
+        return hit.hit ? hit.point.y : tel.position.y;
       },
       getRaycastTargets: () => [
         this.supercar.root,
@@ -395,6 +433,8 @@ export class GameEngine {
     this.floatingOrigin.register({
       onOriginShift: (shift) => {
         WorldEnvironmentState.uniforms.uWorldOffset.value.copy(this.floatingOrigin.worldOffset);
+        this.cannonWorld.onOriginShift(shift);
+        this.roadColliders.onOriginShift(shift);
         this.physics.onOriginShift(shift);
         this.spline.onOriginShift(shift);
         this.naturalWorld.onOriginShift(shift);
@@ -409,7 +449,7 @@ export class GameEngine {
         this.vfx.onOriginShift(shift);
         this.tireSpray.onOriginShift(shift);
         this.volumetric.onOriginShift(shift);
-        this.cameraRig.onOriginShift(shift);
+        this.cameraCtrl.onOriginShift(shift);
         this.photoController.onOriginShift(shift);
       },
     });
@@ -418,10 +458,11 @@ export class GameEngine {
     const initProfile = getDeviceProfile();
     this.applyTierBudgetToSubsystems(initProfile.budget, initProfile);
     this.spawnCarAtSplineS(30);
-    this.modeState = this.modeManager.startMode('freeroam', this.physics.splineS, this.spline);
+    const initTel = this.physics.getTelemetry();
+    this.modeState = this.modeManager.startMode('freeroam', initTel.splineS, this.spline);
     this.syncSkyAndWorldUniforms(1.0);
     this.naturalWorld.update(
-      this.physics.position,
+      initTel.position,
       this.cameraRig.camera.position,
       0.016,
       this.graphicsSettings.preset,
@@ -436,14 +477,14 @@ export class GameEngine {
     );
     this.roadEvents.update(
       0.016,
-      this.physics.splineS,
-      this.tmpAbsCarPos.copy(this.physics.position).add(WorldEnvironmentState.uniforms.uWorldOffset.value),
-      this.physics.velocity,
+      initTel.splineS,
+      this.tmpAbsCarPos.copy(initTel.position).add(WorldEnvironmentState.uniforms.uWorldOffset.value),
+      initTel.velocity,
       0,
       WorldEnvironmentState.uniforms.uWorldOffset.value,
       this.sky.getNightFactor()
     );
-    this.traffic.resetAround(this.physics.splineS);
+    this.traffic.resetAround(initTel.splineS);
     this.registerDebugApi();
 
     this.bindActions();
@@ -455,7 +496,7 @@ export class GameEngine {
     this.resizeHandler = () => {
       const w = this.container.clientWidth || window.innerWidth;
       const h = Math.max(1, this.container.clientHeight || window.innerHeight);
-      this.cameraRig.setAspect(w / h);
+      this.cameraCtrl.setAspect(w / h);
       this.showroom?.setAspect(w / h);
       this.rendererOptimizer.setViewportSize(w, h);
       this.post.setSize(w, h);
@@ -473,20 +514,22 @@ export class GameEngine {
     this.post.applyDeviceTierBudget(initProfile.budget);
     this.sky.setShadowQuality(initProfile.budget.shadowMapSize, this.graphicsSettings.preset);
     this.sky.sunLight.castShadow = initProfile.budget.shadowsEnabled && !initProfile.budget.contactShadowOnly;
+
+    void this.initBlenderAssets();
   }
 
   private bindActions(): void {
     this.input.onAction('shiftUp', () => {
       if (this.showroomOpen || this.isPausedPhoto) return;
-      this.physics.drivetrain.requestShift(1, this.tuning.transmission);
+      this.physics.getPowertrain().requestShift(1, this.tuning.transmission);
     });
     this.input.onAction('shiftDown', () => {
       if (this.showroomOpen || this.isPausedPhoto) return;
-      this.physics.drivetrain.requestShift(-1, this.tuning.transmission);
+      this.physics.getPowertrain().requestShift(-1, this.tuning.transmission);
     });
     this.input.onAction('cycleCamera', () => {
       if (this.showroomOpen || this.isPausedPhoto) return;
-      this.cameraRig.cycleDriveCamera();
+      this.cameraCtrl.cycleDriveCamera();
       this.emitTelemetryNow();
     });
     this.input.onAction('toggleLights', () => {
@@ -814,10 +857,11 @@ export class GameEngine {
       this.supercar.root.position.copy(this.showroom.carOrigin);
       this.supercar.root.quaternion.identity();
 
+      const ptShowroom = this.physics.getPowertrain();
       this.supercar.updateFromSim({
         dt: 1 / 60,
         time: this.simTimeSec,
-        wheels: this.physics.getWheelTelemetry().map((wh) => ({
+        wheels: this.carVisualSync.getWheelTelemetry().map((wh) => ({
           ...wh,
           steerAngleRad: 0,
           spinAngle: 0,
@@ -830,7 +874,7 @@ export class GameEngine {
         brake: 0,
         gear: 0,
         rpm: 850,
-        maxRpm: this.physics.drivetrain.redlineRpm,
+        maxRpm: ptShowroom.redlineRpm,
         speedKmh: 0,
         turboPsi: 0,
         nitrousActive: false,
@@ -883,9 +927,10 @@ export class GameEngine {
 
     // Exit Showroom cleanly back onto the live highway
     this.showroomOpen = false;
+    const telExit = this.physics.getTelemetry();
     this.scene.add(this.supercar.root);
-    this.supercar.root.position.copy(this.physics.position);
-    this.supercar.root.quaternion.copy(this.physics.quaternion);
+    this.supercar.root.position.copy(telExit.position);
+    this.supercar.root.quaternion.copy(telExit.quaternion);
     if (this.modularKit) {
       this.modularKit.apply(this.customization, this.tuning.rideHeightOffset);
       this.customizationDirty = false;
@@ -909,7 +954,8 @@ export class GameEngine {
     this.lastBestDriftForRun = 0;
     this.activeDriftScore = 0;
 
-    const startS = Math.max(30, Math.round(this.physics.splineS));
+    const telMode = this.physics.getTelemetry();
+    const startS = Math.max(30, Math.round(telMode.splineS));
     if (mode === 'race' || mode === 'time_attack') {
       this.spawnCarAtSplineS(startS);
       this.vfx.clearSkids();
@@ -924,20 +970,23 @@ export class GameEngine {
   }
 
   public setRubberBanding(enabled: boolean): void {
+    const tel = this.physics.getTelemetry();
     this.modeManager.setRubberBanding(enabled);
-    this.modeState = this.modeManager.getSnapshot(this.physics.splineS, this.physics.speedMs);
+    this.modeState = this.modeManager.getSnapshot(tel.splineS, tel.speedMps);
     this.emitTelemetryNow();
   }
 
   public setGhostEnabled(enabled: boolean): void {
+    const tel = this.physics.getTelemetry();
     this.modeManager.setGhostEnabled(enabled);
-    this.modeState = this.modeManager.getSnapshot(this.physics.splineS, this.physics.speedMs);
+    this.modeState = this.modeManager.getSnapshot(tel.splineS, tel.speedMps);
     this.emitTelemetryNow();
   }
 
   public clearPersonalBest(): void {
+    const tel = this.physics.getTelemetry();
     this.modeManager.clearPersonalBest();
-    this.modeState = this.modeManager.getSnapshot(this.physics.splineS, this.physics.speedMs);
+    this.modeState = this.modeManager.getSnapshot(tel.splineS, tel.speedMps);
     this.emitTelemetryNow();
   }
 
@@ -987,17 +1036,18 @@ export class GameEngine {
   private syncSkyAndWorldUniforms(dt: number): void {
     const isRaining = this.worldSettings.weather === 'rain';
     const rainFactor = isRaining ? this.worldSettings.rainIntensity : 0;
-    const absZ = this.physics.position.z + this.floatingOrigin.worldOffset.z;
+    const tel = this.physics.getTelemetry();
+    const absZ = tel.position.z + this.floatingOrigin.worldOffset.z;
     const biomeW = getBiomeBlend(absZ, this.tmpWorldBiome);
     const atm = this.sky.update(
       dt,
-      this.physics.position,
+      tel.position,
       this.worldSettings.timeOfDay,
       this.worldSettings.weather,
       this.worldSettings.rainIntensity,
       '#dfa67c',
       '#4a5d36',
-      this.physics.inTunnel,
+      tel.inTunnel,
       !this.graphicsSettings.eyeAdaptation,
       this.cameraRig.camera.position
     );
@@ -1014,9 +1064,9 @@ export class GameEngine {
     WorldEnvironmentState.updateFrame({
       timeSec: this.isPausedPhoto ? this.realTimeSec : this.simTimeSec,
       worldOffset: this.floatingOrigin.worldOffset,
-      playerPos: this.physics.position,
-      playerVel: this.physics.velocity,
-      playerSpeedMps: this.physics.speedMs,
+      playerPos: tel.position,
+      playerVel: tel.velocity,
+      playerSpeedMps: tel.speedMps,
       windSpeedBase,
       nightFactor: atm.nightFactor,
       wetness: effectiveWetness,
@@ -1056,14 +1106,11 @@ export class GameEngine {
 
     (window as unknown as Record<string, unknown>).__APEX_TEST_API__ = {
       jumpToS: (targetS: number, speedMs = 0) => {
-        this.spawnCarAtSplineS(targetS);
-        this.floatingOrigin.checkAndRebase(this.physics.position);
+        this.spawnCarAtSplineS(targetS, speedMs);
+        const telAfter = this.physics.getTelemetry();
+        this.floatingOrigin.checkAndRebase(telAfter.position);
         WorldEnvironmentState.uniforms.uWorldOffset.value.copy(this.floatingOrigin.worldOffset);
-        if (speedMs > 0) {
-          const sp = this.spline.sampleAtS(targetS);
-          this.physics.velocity.copy(sp.tangent).multiplyScalar(speedMs);
-          this.physics.speedMs = speedMs;
-        }
+        this.roadColliders.update(telAfter.position, this.floatingOrigin.worldOffset);
         this.vfx.clearSkids();
         this.naturalWorld.reset();
         this.builtWorld.reset();
@@ -1072,11 +1119,11 @@ export class GameEngine {
         this.surfaceReactionFX.reset();
         this.interactiveWaves.reset(this.renderer);
         this.cloudProbe.reset();
-        this.traffic.resetAround(this.physics.splineS);
+        this.traffic.resetAround(telAfter.splineS);
         this.syncSkyAndWorldUniforms(0.016);
         const snapJump = getDeviceProfile();
         this.naturalWorld.update(
-          this.physics.position,
+          telAfter.position,
           this.cameraRig.camera.position,
           0.016,
           this.graphicsSettings.preset,
@@ -1089,13 +1136,13 @@ export class GameEngine {
           this.worldSettings.weather === 'rain' ? this.worldSettings.rainIntensity : 0,
           this.simTimeSec
         );
-        this.tmpAbsCarPos.copy(this.physics.position).add(WorldEnvironmentState.uniforms.uWorldOffset.value);
-        this.tmpEulerCar.setFromQuaternion(this.physics.quaternion, 'YXZ');
+        this.tmpAbsCarPos.copy(telAfter.position).add(WorldEnvironmentState.uniforms.uWorldOffset.value);
+        this.tmpEulerCar.setFromQuaternion(telAfter.quaternion, 'YXZ');
         this.roadEvents.update(
           0.016,
-          this.physics.splineS,
+          telAfter.splineS,
           this.tmpAbsCarPos,
-          this.physics.velocity,
+          telAfter.velocity,
           this.tmpEulerCar.y,
           WorldEnvironmentState.uniforms.uWorldOffset.value,
           this.sky.getNightFactor()
@@ -1119,7 +1166,7 @@ export class GameEngine {
       },
       setCamera: (mode: CameraMode) => {
         this.exitPhotoMode();
-        this.cameraRig.mode = mode;
+        this.cameraCtrl.setMode(mode, true);
         this.emitTelemetryNow();
       },
       getTrafficInfo: () => this.traffic.getObstacles(),
@@ -1150,7 +1197,7 @@ export class GameEngine {
       this.updateWorldSettings({ weather: weatherParam });
     }
     if (camParam && ['chase', 'hood', 'cockpit', 'orbit'].includes(camParam)) {
-      this.cameraRig.mode = camParam;
+      this.cameraCtrl.setMode(camParam, true);
     }
     if (Number.isFinite(sParam) && sParam > 0) {
       const api = (window as unknown as Record<string, { jumpToS: (s: number, v?: number) => void }>).__APEX_TEST_API__;
@@ -1160,9 +1207,9 @@ export class GameEngine {
 
   public cycleCamera(): CameraMode {
     this.exitPhotoMode();
-    const mode = this.cameraRig.cycleDriveCamera();
+    const mode = this.cameraCtrl.cycleDriveCamera();
     this.emitTelemetryNow();
-    return mode;
+    return mode === 'orbit' ? 'photo' : mode;
   }
 
   public toggleHeadlights(): void {
@@ -1178,9 +1225,9 @@ export class GameEngine {
     if (!this.isPausedPhoto) return;
     this.isPausedPhoto = false;
     this.photoController.exit();
-    this.cameraRig.setExternalPhotoControl(false);
-    if (this.cameraRig.mode === 'photo') {
-      this.cameraRig.togglePhotoMode();
+    this.cameraCtrl.setExternalPhotoControl(false);
+    if (this.cameraCtrl.mode === 'photo') {
+      this.cameraCtrl.togglePhotoMode();
     }
     this.post.setPhotoModeState(false, this.photoSettings);
   }
@@ -1190,14 +1237,14 @@ export class GameEngine {
       this.exitPhotoMode();
     } else {
       this.isPausedPhoto = true;
-      this.photoWheelSpinAccum = 0;
-      if (this.cameraRig.mode !== 'photo') {
-        this.cameraRig.togglePhotoMode();
+      if (this.cameraCtrl.mode !== 'photo') {
+        this.cameraCtrl.togglePhotoMode();
       }
-      this.cameraRig.setExternalPhotoControl(true);
+      this.cameraCtrl.setExternalPhotoControl(true);
+      const telPhoto = this.physics.getTelemetry();
       this.photoController.enter(
-        this.physics.position,
-        this.physics.quaternion,
+        telPhoto.position,
+        telPhoto.quaternion,
         this.isHeadlightsActive()
       );
       this.photoSettings = this.photoController.getSettings();
@@ -1206,6 +1253,54 @@ export class GameEngine {
     }
     this.emitTelemetryNow();
     return this.isPausedPhoto;
+  }
+
+  private async initBlenderAssets(): Promise<void> {
+    const registry = BlenderAssetRegistry.instance;
+
+    // 1. Load Hero Player Supercar first for immediate visual upgrade
+    const playerCar = await registry.loadPlayerCar();
+    if (playerCar && !this.customCar) {
+      this.supercar.setCustomModel(playerCar.group);
+      const anchors = playerCar.entry.anchors;
+      if (anchors?.cockpitCam) {
+        this.supercar.cockpitAnchorLocal.set(
+          anchors.cockpitCam[0],
+          anchors.cockpitCam[1] - 0.345,
+          anchors.cockpitCam[2]
+        );
+      }
+      if (anchors?.hoodCam) {
+        this.supercar.hoodAnchorLocal.set(
+          anchors.hoodCam[0],
+          anchors.hoodCam[1] - 0.345,
+          anchors.hoodCam[2]
+        );
+      }
+      if (anchors?.exhausts && anchors.exhausts.length >= 2) {
+        const leftEx = anchors.exhausts[0];
+        const rightEx = anchors.exhausts[anchors.exhausts.length - 1];
+        this.supercar.exhaustPositionsLocal[0].set(leftEx[0], leftEx[1] - 0.345, leftEx[2]);
+        this.supercar.exhaustPositionsLocal[1].set(rightEx[0], rightEx[1] - 0.345, rightEx[2]);
+      }
+      this.modularKit?.apply(this.customization, this.tuning.rideHeightOffset);
+      this.customizationDirty = false;
+    }
+
+    // 2. Preload remaining 40 assets and upgrade all world systems sequentially
+    await registry.preloadAll();
+
+    this.traffic.upgradeWithBlenderAssets(registry);
+    this.naturalWorld.trees.upgradeWithBlenderAssets(registry);
+    this.naturalWorld.geology.upgradeWithBlenderAssets(registry);
+    this.builtWorld.propsSystem.upgradeWithBlenderAssets(registry);
+    this.builtWorld.landmarksSystem.upgradeWithBlenderAssets(registry);
+    this.roadEvents.upgradeWithBlenderAssets(registry);
+    this.modularKit?.apply(this.customization, this.tuning.rideHeightOffset);
+
+    const curS = this.physics.getTelemetry().splineS;
+    this.traffic.resetAround(curS);
+    (window as unknown as Record<string, unknown>).__APEX_BLENDER_READY__ = true;
   }
 
   public async loadCustomCarFile(file: File): Promise<string> {
@@ -1232,31 +1327,54 @@ export class GameEngine {
     this.post.downloadHighResPng(`apex-infinite-${Date.now()}.png`, this.scene, this.cameraRig.camera);
   }
 
-  private spawnCarAtSplineS(s: number): void {
+  private spawnCarAtSplineS(s: number, speedMs = 0): void {
     this.spline.ensureAhead(s + 900);
     const sp = this.spline.sampleAtS(s);
     const lanePos = sp.pos.clone().addScaledVector(sp.right, 2.2);
-    this.physics.resetAt(lanePos, sp.tangent, sp.normal, s);
-    this.supercar.root.position.copy(this.physics.position);
-    this.supercar.root.quaternion.copy(this.physics.quaternion);
-    this.cameraRig.snapToTarget({
-      position: this.physics.position,
-      quaternion: this.physics.quaternion,
-      velocity: this.physics.velocity,
-      speedMs: 0,
+    this.roadColliders.update(lanePos, this.floatingOrigin.worldOffset);
+    this.physics.resetAtSplinePose(
+      lanePos,
+      sp.tangent,
+      sp.normal,
+      this.floatingOrigin.worldOffset,
+      speedMs
+    );
+    this.carVisualSync.reset();
+    const tel = this.physics.getTelemetry();
+    this.carVisualSync.update({
+      dt: 1 / 60,
+      timeSec: this.simTimeSec,
+      telemetry: tel,
+      tuning: this.tuning,
+      customization: this.customization,
+      steerInput: 0,
+      brakeInput: 0,
+      headlightsOn: this.isHeadlightsActive(),
+      nightFactor: this.sky.getNightFactor(),
+      rainFactor: this.worldSettings.weather === 'rain' ? this.worldSettings.rainIntensity : 0,
+      wetness: this.builtWorld.wetUniforms.uWetness.value,
+      splineY: sp.pos.y,
+      fogColor: this.sky.fog.color,
+      isPhotoMode: false,
+    });
+    this.cameraCtrl.snapToTarget({
+      position: tel.position,
+      quaternion: tel.quaternion,
+      velocity: tel.velocity,
+      speedMs,
       rpmNorm: 0,
       driftAngleDeg: 0,
       steering: 0,
       nitrousActive: false,
-      pitchRad: 0,
-      rollRad: 0,
+      pitchRad: tel.pitchRad,
+      rollRad: tel.rollRad,
       cockpitAnchorLocal: this.supercar.cockpitAnchorLocal,
       hoodAnchorLocal: this.supercar.hoodAnchorLocal,
     });
   }
 
   public resetCar(): void {
-    const s = Math.max(20, this.physics.splineS);
+    const s = Math.max(20, this.physics.getTelemetry().splineS);
     this.spawnCarAtSplineS(s);
     this.vfx.clearSkids();
     this.livingWorld.reset();
@@ -1271,7 +1389,11 @@ export class GameEngine {
 
   private isHeadlightsActive(): boolean {
     if (this.headlightsManualOverride !== null) return this.headlightsManualOverride;
-    return this.sky.getNightFactor() > 0.32 || this.physics.inTunnel || this.worldSettings.weather === 'rain';
+    return (
+      this.sky.getNightFactor() > 0.32 ||
+      this.physics.getTelemetry().inTunnel ||
+      this.worldSettings.weather === 'rain'
+    );
   }
 
   private pushEvent(label: string, points: number, tone: ScoreEventItem['tone']): void {
@@ -1318,7 +1440,6 @@ export class GameEngine {
   }
 
   private stepFrame(dt: number): void {
-    const FIXED_DT = 1 / 120;
     const isRaining = this.worldSettings.weather === 'rain';
     this.realTimeSec += dt;
 
@@ -1391,9 +1512,9 @@ export class GameEngine {
     const devProfile = getDeviceProfile();
     if (!this.isPausedPhoto) {
       this.simTimeSec += dt;
-      this.physicsAccum = Math.min(0.08, this.physicsAccum + dt);
 
-      const rawInputs = this.input.sample(dt, this.physics.speedMs);
+      const curTel = this.physics.getTelemetry();
+      const rawInputs = this.input.sample(dt, curTel.speedMps);
       const launchGated = this.modeManager.isLaunchGated();
       const inputs = launchGated
         ? { ...rawInputs, throttle: 0, brake: 1, handbrake: true, nitrous: false, steer: 0 }
@@ -1402,48 +1523,60 @@ export class GameEngine {
       this.lastBrake = inputs.brake;
       this.lastSteering = inputs.steer;
       this.lastHandbrake = inputs.handbrake;
-      this.lastScrapeIntensity = 0;
-      this.hasScrapeContact = false;
-      let stepCount = 0;
-      while (this.physicsAccum >= FIXED_DT && stepCount < 6) {
-        this.physicsAccum -= FIXED_DT;
-        stepCount++;
 
-        const ev = this.physics.step(
-          FIXED_DT,
-          inputs,
-          this.tuning,
-          this.spline,
-          isRaining,
-          this.worldSettings.rainIntensity,
-          this.simTimeSec
-        );
+      this.vehicleInputScratch.throttle = inputs.throttle;
+      this.vehicleInputScratch.brake = inputs.brake;
+      this.vehicleInputScratch.steer = inputs.steer;
+      this.vehicleInputScratch.handbrake = inputs.handbrake;
+      this.vehicleInputScratch.nitro = inputs.nitrous;
+      this.vehicleInputScratch.reset = Boolean(inputs.reset);
 
-        if (ev.scrapeIntensity > this.lastScrapeIntensity) {
-          this.lastScrapeIntensity = ev.scrapeIntensity;
-        }
-        if (ev.hasScrapeContact) {
-          this.hasScrapeContact = true;
-          this.lastScrapeContact.copy(ev.scrapeContactWorld);
-          this.lastScrapeNormal.copy(ev.scrapeNormalWorld);
-        }
+      // Sync road corridor colliders + kinematic NPC obstacle boxes before stepping cannon-es world
+      this.roadColliders.update(curTel.position, this.floatingOrigin.worldOffset);
+      this.traffic.fillColliderObstacles(
+        curTel.position,
+        this.trafficObstacleList,
+        this.trafficObstaclePool,
+        190
+      );
+      this.roadColliders.syncTrafficObstacles(this.trafficObstacleList);
 
-        if (ev.backfire) {
-          this.backfirePulse = 1.0;
-          this.sound.triggerBackfire();
-        }
-        if (ev.bov) {
-          this.bovPulse = 1.0;
-          this.sound.triggerBovFlutter();
-        }
-        if (ev.collisionImpulse > 2.2) {
-          this.sound.triggerCollision(ev.collisionImpulse);
-          this.activeDriftScore = 0;
+      this.physics.setWetness(this.builtWorld.wetUniforms.uWetness.value);
+      const tel = this.physics.step(
+        dt,
+        this.vehicleInputScratch,
+        this.floatingOrigin.worldOffset,
+        this.tuning,
+        true
+      );
+      const dtOut = this.physics.getPowertrain().getState();
+
+      if (tel.backfire) {
+        this.backfirePulse = 1.0;
+        this.sound.triggerBackfire();
+      } else {
+        this.backfirePulse = dtOut.backfirePulse;
+      }
+      if (tel.bov) {
+        this.bovPulse = 1.0;
+        this.sound.triggerBovFlutter();
+      } else {
+        this.bovPulse = dtOut.bovPulse;
+      }
+      if (tel.collisionImpulse > 2.2) {
+        this.sound.triggerCollision(tel.collisionImpulse);
+        this.activeDriftScore = 0;
+        this.comboMultiplier = 1.0;
+        if (this.tuning.mechanicalWear) {
+          this.physics.mechanicalHealth = Math.max(
+            0.2,
+            this.physics.mechanicalHealth - tel.collisionImpulse * 0.004
+          );
         }
       }
 
       // Floating-Origin 1,000m world rebasing check
-      this.floatingOrigin.checkAndRebase(this.physics.position);
+      this.floatingOrigin.checkAndRebase(tel.position);
       WorldEnvironmentState.uniforms.uWorldOffset.value.copy(this.floatingOrigin.worldOffset);
 
       // Update atmosphere, sky dome & shared world environment uniforms first
@@ -1451,7 +1584,7 @@ export class GameEngine {
 
       // Update natural & built world streaming chunks
       this.naturalWorld.update(
-        this.physics.position,
+        tel.position,
         this.cameraRig.camera.position,
         dt,
         this.graphicsSettings.preset,
@@ -1467,8 +1600,8 @@ export class GameEngine {
 
       const wOffCur = WorldEnvironmentState.uniforms.uWorldOffset.value;
       const nightCur = this.sky.getNightFactor();
-      this.tmpAbsCarPos.copy(this.physics.position).add(wOffCur);
-      this.tmpEulerCar.setFromQuaternion(this.physics.quaternion, 'YXZ');
+      this.tmpAbsCarPos.copy(tel.position).add(wOffCur);
+      this.tmpEulerCar.setFromQuaternion(tel.quaternion, 'YXZ');
       this.livingWorld.update(
         dt,
         this.tmpAbsCarPos,
@@ -1478,73 +1611,80 @@ export class GameEngine {
       );
       this.roadEvents.update(
         dt,
-        this.physics.splineS,
+        tel.splineS,
         this.tmpAbsCarPos,
-        this.physics.velocity,
+        tel.velocity,
         this.tmpEulerCar.y,
         wOffCur,
         nightCur
       );
 
-      // Update AI traffic & detect near-misses / slipstreaming / collisions (zero allocation)
-      this.tmpFwd.set(0, 0, -1).applyQuaternion(this.physics.quaternion);
-      this.tmpRight.set(1, 0, 0).applyQuaternion(this.physics.quaternion);
+      // Update AI traffic & detect near-misses / slipstreaming / knock reactions
+      this.tmpFwd.set(0, 0, -1).applyQuaternion(tel.quaternion);
+      this.tmpRight.set(1, 0, 0).applyQuaternion(tel.quaternion);
       const tr = this.traffic.update(
         dt,
-        this.physics.splineS,
-        this.physics.position,
-        this.physics.velocity,
+        tel.splineS,
+        tel.position,
+        tel.velocity,
         this.tmpFwd,
         this.tmpRight,
-        this.physics.speedMs,
+        tel.speedMps,
         this.spline
       );
 
       if (tr.collisionImpulse > 0) {
-        this.physics.position.add(tr.collisionOffset);
-        this.physics.velocity.add(tr.collisionVelDelta);
-        this.sound.triggerCollision(tr.collisionImpulse);
+        if (tel.collisionImpulse <= 2.2) {
+          this.sound.triggerCollision(tr.collisionImpulse);
+        }
         this.activeDriftScore = 0;
         this.comboMultiplier = 1.0;
         if (this.tuning.mechanicalWear) {
-          this.physics.mechanicalHealth = Math.max(0.2, this.physics.mechanicalHealth - tr.collisionImpulse * 0.006);
+          this.physics.mechanicalHealth = Math.max(
+            0.2,
+            this.physics.mechanicalHealth - tr.collisionImpulse * 0.005
+          );
         }
       }
 
-      this.physics.slipstreamBoost = tr.slipstreamStrength;
       this.lastMinimapTraffic = tr.minimapDots;
       if (tr.slipstreamStrength > 0.25) {
-        this.physics.drivetrain.addNitrous(dt * 8.5 * tr.slipstreamStrength);
+        this.physics.addNitrous(dt * 8.5 * tr.slipstreamStrength);
       }
 
       if (this.activeDriftScore > this.lastBestDriftForRun) {
         this.lastBestDriftForRun = this.activeDriftScore;
       }
 
-      const wheelsTelemetry = this.physics.getWheelTelemetry();
+      const wheelsTelemetry = this.carVisualSync.getWheelTelemetry();
       const modeStep = this.modeManager.update({
         dt,
         simTimeSec: this.simTimeSec,
-        playerS: this.physics.splineS,
-        playerPos: this.physics.position,
-        playerVel: this.physics.velocity,
-        playerQuat: this.physics.quaternion,
-        playerSpeedMs: this.physics.speedMs,
-        playerSteerAngle: wheelsTelemetry[0]?.steerAngleRad ?? 0,
-        playerPitchRad: this.physics.pitchRad,
-        playerRollRad: this.physics.rollRad,
+        playerS: tel.splineS,
+        playerPos: tel.position,
+        playerVel: tel.velocity,
+        playerQuat: tel.quaternion,
+        playerSpeedMs: tel.speedMps,
+        playerSteerAngle: wheelsTelemetry[0]?.steerAngleRad ?? tel.steerAngle,
+        playerPitchRad: tel.pitchRad,
+        playerRollRad: tel.rollRad,
         activeDriftScore: this.lastBestDriftForRun,
         spline: this.spline,
         traffic: this.traffic.getObstacles(),
         nightFactor: this.sky.getNightFactor(),
         isRaining,
-        inTunnel: this.physics.inTunnel,
+        inTunnel: tel.inTunnel,
       });
       this.modeState = modeStep.snapshot;
 
       if (modeStep.rivalCollisionImpulse > 0) {
-        this.physics.position.add(modeStep.rivalCollisionOffset);
-        this.physics.velocity.add(modeStep.rivalCollisionVelDelta);
+        const chBody = this.physics.getChassisBody();
+        chBody.position.x += modeStep.rivalCollisionOffset.x;
+        chBody.position.y += modeStep.rivalCollisionOffset.y;
+        chBody.position.z += modeStep.rivalCollisionOffset.z;
+        chBody.velocity.x += modeStep.rivalCollisionVelDelta.x;
+        chBody.velocity.y += modeStep.rivalCollisionVelDelta.y;
+        chBody.velocity.z += modeStep.rivalCollisionVelDelta.z;
         this.sound.triggerCollision(modeStep.rivalCollisionImpulse);
         this.activeDriftScore = 0;
         this.comboMultiplier = 1.0;
@@ -1556,11 +1696,10 @@ export class GameEngine {
         }
       }
 
-      if (modeStep.rivalSlipstream > this.physics.slipstreamBoost) {
-        this.physics.slipstreamBoost = modeStep.rivalSlipstream;
-      }
+      this.lastSlipstreamStrength = Math.max(tr.slipstreamStrength, modeStep.rivalSlipstream);
+      this.physics.setSlipstreamBoost(this.lastSlipstreamStrength);
       if (modeStep.rivalSlipstream > 0.25) {
-        this.physics.drivetrain.addNitrous(dt * 8.5 * modeStep.rivalSlipstream);
+        this.physics.addNitrous(dt * 8.5 * modeStep.rivalSlipstream);
       }
 
       if (modeStep.checkpointClearedEvent) {
@@ -1574,18 +1713,18 @@ export class GameEngine {
         this.comboDecayTimer = 5.5;
         const pts = Math.round((150 + nm.speedKmh * 1.4) * this.comboMultiplier);
         this.score += pts;
-        this.physics.drivetrain.addNitrous(14);
+        this.physics.addNitrous(14);
         this.sound.triggerNearMissWhoosh(nm.pan, nm.speedKmh);
         this.pushEvent(`NEAR MISS • ${Math.round(nm.speedKmh)} KM/H`, pts, 'nearmiss');
       }
 
       // Drift scoring & Nitrous recharge
-      if (this.physics.isDrifting) {
-        const angleBoost = Math.min(2.5, Math.abs(this.physics.driftAngleDeg) / 22);
-        const driftRate = (this.physics.speedMs * 4.5) * angleBoost;
+      if (tel.isDrifting) {
+        const angleBoost = Math.min(2.5, Math.abs(tel.driftAngleDeg) / 22);
+        const driftRate = tel.speedMps * 4.5 * angleBoost;
         this.activeDriftScore += driftRate * dt;
         this.comboDecayTimer = 4.2;
-        this.physics.drivetrain.addNitrous(dt * 10.5 * angleBoost);
+        this.physics.addNitrous(dt * 10.5 * angleBoost);
       } else if (this.activeDriftScore > 40) {
         const banked = Math.round(this.activeDriftScore * this.comboMultiplier);
         this.score += banked;
@@ -1603,18 +1742,37 @@ export class GameEngine {
       }
 
       // High-speed milestone tracking
-      const speedKmh = this.physics.speedMs * 3.6;
+      const speedKmh = tel.speedKmh;
       if (speedKmh > this.topSpeedKmh) this.topSpeedKmh = speedKmh;
 
-      // VFX & Rain
-      const dtOut = this.physics.getLastDrivetrainOutput();
-      this.vfx.update(
+      const rainFactor = isRaining ? this.worldSettings.rainIntensity : 0;
+      const nightFactor = this.sky.getNightFactor();
+      const headlightsActive = this.isHeadlightsActive();
+      const roadWetness = this.builtWorld.wetUniforms.uWetness.value;
+      const roadSample = this.spline.sampleAtS(tel.splineS);
+
+      if (this.customizationDirty && this.modularKit) {
+        this.modularKit.apply(this.customization, this.tuning.rideHeightOffset);
+        this.customizationDirty = false;
+      }
+
+      // Sync visual chassis/wheel rigs, steering wheel, active aero, contact shadows, VFX, tire spray & surface FX
+      this.carVisualSync.update({
         dt,
-        this.physics.getWheelTelemetry(),
-        this.physics.velocity,
-        this.physics.quaternion,
-        this.physics.speedMs
-      );
+        timeSec: this.simTimeSec,
+        telemetry: tel,
+        tuning: this.tuning,
+        customization: this.customization,
+        steerInput: inputs.steer,
+        brakeInput: inputs.brake,
+        headlightsOn: headlightsActive,
+        nightFactor,
+        rainFactor,
+        wetness: roadWetness,
+        splineY: roadSample.pos.y,
+        fogColor: this.sky.fog.color,
+        isPhotoMode: false,
+      });
 
       // Drain hydrodynamics wake impulses & ocean/puddle splash bursts into InteractiveWaveSim & TireSpraySystem
       this.frameWaveImpulses.length = 0;
@@ -1622,22 +1780,23 @@ export class GameEngine {
       this.physics.drainWaterEffects(this.frameWaveImpulses, this.frameWaterSpray);
 
       const wOff = this.floatingOrigin.worldOffset;
-      if (isRaining && !this.physics.inTunnel && this.physics.speedMs > 9.0) {
+      const syncedWheels = this.carVisualSync.getWheelTelemetry();
+      if (isRaining && !tel.inTunnel && tel.speedMps > 9.0) {
         for (let wi = 0; wi < 4 && this.frameWaveImpulses.length < 24; wi++) {
-          const wt = wheelsTelemetry[wi];
+          const wt = syncedWheels[wi];
           if (wt.grounded && wt.surface === 'wet_asphalt') {
             this.frameWaveImpulses.push({
               absX: wt.contactX + wOff.x,
               absZ: wt.contactZ + wOff.z,
               radiusM: 0.44,
-              strength: THREE.MathUtils.clamp(0.06 + this.physics.speedMs * 0.0042, 0.06, 0.24),
+              strength: THREE.MathUtils.clamp(0.06 + tel.speedMps * 0.0042, 0.06, 0.24),
             });
           }
         }
       }
       this.traffic.collectWaveImpulses(
-        this.physics.position.x + wOff.x,
-        this.physics.position.z + wOff.z,
+        tel.position.x + wOff.x,
+        tel.position.z + wOff.z,
         wOff,
         this.frameWaveImpulses,
         24
@@ -1645,8 +1804,8 @@ export class GameEngine {
       this.interactiveWaves.step(
         this.renderer,
         dt,
-        this.physics.position.x + wOff.x,
-        this.physics.position.z + wOff.z,
+        tel.position.x + wOff.x,
+        tel.position.z + wOff.z,
         this.frameWaveImpulses
       );
       for (let si = 0; si < this.frameWaterSpray.length; si++) {
@@ -1660,126 +1819,41 @@ export class GameEngine {
         dt,
         isRaining,
         this.worldSettings.rainIntensity,
-        this.physics.inTunnel,
-        this.physics.position,
-        this.physics.velocity
+        tel.inTunnel,
+        tel.position,
+        tel.velocity
       );
-
-      // Decay flame pulses crisply
-      this.backfirePulse = Math.max(0, this.backfirePulse - dt * 11.5);
-      this.bovPulse = Math.max(0, this.bovPulse - dt * 6.0);
-
-      const rainFactor = isRaining ? this.worldSettings.rainIntensity : 0;
-      const nightFactor = this.sky.getNightFactor();
-      const headlightsActive = this.isHeadlightsActive();
-      const roadWetness = this.builtWorld.wetUniforms.uWetness.value;
-      const roadSample = this.spline.sampleAtS(this.physics.splineS);
-
-      this.tireSpray.setTint(this.sky.fog.color, nightFactor);
-      this.tireSpray.update(
-        dt,
-        wheelsTelemetry,
-        this.physics.quaternion,
-        this.physics.speedMs,
-        isRaining && !this.physics.inTunnel,
-        roadWetness,
-        roadSample.pos.y
-      );
-
-      for (let wi = 0; wi < 4; wi++) {
-        const wt = wheelsTelemetry[wi];
-        this.tmpWheelWorldPositions[wi].set(wt.contactX, wt.contactY, wt.contactZ);
-        this.tmpWheelOffroad[wi] = wt.surface === 'offroad';
-      }
-      this.surfaceReactionFX.update(dt, {
-        carPos: this.physics.position,
-        carVel: this.physics.velocity,
-        carYaw: this.tmpEulerCar.y,
-        speedMs: this.physics.speedMs,
-        wetness: roadWetness,
-        wheelWorldPositions: this.tmpWheelWorldPositions,
-        wheelOffroad: this.tmpWheelOffroad,
-        scrapeIntensity: this.lastScrapeIntensity,
-        scrapeContactWorld: this.hasScrapeContact ? this.lastScrapeContact : null,
-        scrapeNormalWorld: this.hasScrapeContact ? this.lastScrapeNormal : null,
-      });
-
-      // Update Supercar visuals
-      this.supercar.root.position.copy(this.physics.position);
-      this.supercar.root.quaternion.copy(this.physics.quaternion);
-      this.supercar.updateFromSim({
-        dt,
-        time: this.simTimeSec,
-        wheels: wheelsTelemetry,
-        pitchRad: this.physics.pitchRad,
-        rollRad: this.physics.rollRad,
-        activeWingAngleRad: this.physics.activeWingAngleRad,
-        steering: inputs.steer,
-        brake: inputs.brake,
-        gear: dtOut.gear,
-        rpm: dtOut.rpm,
-        maxRpm: this.physics.drivetrain.redlineRpm,
-        speedKmh,
-        turboPsi: dtOut.turboPsi,
-        nitrousActive: dtOut.nitrousActive,
-        backfirePulse: this.backfirePulse,
-        headlightsOn: headlightsActive,
-        nightFactor,
-        rainFactor,
-        inTunnel: this.physics.inTunnel,
-        tuning: this.tuning,
-      });
-
-      if (this.customizationDirty && this.modularKit) {
-        this.modularKit.apply(this.customization, this.tuning.rideHeightOffset);
-        this.customizationDirty = false;
-      }
-
-      this.contactShadow.updateContactShadowAndBounce({
-        brake: inputs.brake,
-        headlightsOn: headlightsActive,
-        nightFactor,
-        wetness: roadWetness,
-        inTunnel: this.physics.inTunnel,
-        wheels: wheelsTelemetry,
-      });
 
       this.paintAndRain.setParams({
         timeSec: this.simTimeSec,
-        speedMs: this.physics.speedMs,
+        speedMs: tel.speedMps,
         isRaining,
         rainIntensity: this.worldSettings.rainIntensity,
         rainBeading: this.graphicsSettings.rainBeading,
         paintFinish: this.customization.paintFinish,
         nightFactor,
         sunColor: this.sky.sunLight.color,
-        cameraMode: this.cameraRig.mode,
+        cameraMode: this.cameraCtrl.getCameraModeForTelemetry(),
       });
 
       // Audio synthesizer frame update
-      let maxSlip = 0;
-      for (const w of this.physics.wheels) {
-        maxSlip = Math.max(maxSlip, Math.abs(w.slipRatio), Math.abs(w.slipAngleDeg) / 28);
-      }
-      this.sound.update({
-        rpm: dtOut.rpm,
-        maxRpm: this.physics.drivetrain.redlineRpm,
-        throttle: inputs.throttle,
-        gear: dtOut.gear,
-        speedMs: this.physics.speedMs,
-        turboPsi: dtOut.turboPsi,
-        nitrousActive: dtOut.nitrousActive,
-        maxTireSlip: maxSlip,
-        isWet: isRaining && !this.physics.inTunnel,
-        inTunnel: this.physics.inTunnel,
-        isRaining,
-        rainIntensity: this.worldSettings.rainIntensity,
-        surface: this.physics.primarySurface,
-        paused: false,
-      });
+      buildAudioFrameInput(
+        tel,
+        dtOut,
+        {
+          throttle: inputs.throttle,
+          paused: false,
+          isWet: isRaining && !tel.inTunnel,
+          isRaining,
+          rainIntensity: this.worldSettings.rainIntensity,
+          surface: tel.primarySurface,
+        },
+        this.audioFrameScratch
+      );
+      this.sound.update(this.audioFrameScratch);
 
       // Biome Banner check
-      const biomeBlend = sampleBiomeBlend(this.physics.splineS);
+      const biomeBlend = sampleBiomeBlend(tel.splineS);
       if (biomeBlend.primary.id !== this.lastBiomeId) {
         this.lastBiomeId = biomeBlend.primary.id;
         this.biomeBanner = biomeBlend.primary.name;
@@ -1791,6 +1865,7 @@ export class GameEngine {
       }
     } else {
       // Photo mode paused audio silence + live hero pose / aperture / weather updates
+      const telPhoto = this.physics.getTelemetry();
       this.sound.update({
         rpm: 850,
         maxRpm: 8500,
@@ -1815,7 +1890,7 @@ export class GameEngine {
         this.realTimeSec
       );
       this.naturalWorld.update(
-        this.physics.position,
+        telPhoto.position,
         this.cameraRig.camera.position,
         dt,
         this.graphicsSettings.preset,
@@ -1823,54 +1898,23 @@ export class GameEngine {
         devProfile.budget.grassRadiusM
       );
       const photoPose = this.photoController.getCarPoseState(this.realTimeSec);
-      const dtOutPhoto = this.physics.getLastDrivetrainOutput();
-      const baseWheels = this.physics.getWheelTelemetry();
-      if (photoPose.shutterBlurFactor > 0.04) {
-        const rollingSpeed = Math.max(12, this.physics.speedMs);
-        this.photoWheelSpinAccum -= (rollingSpeed / 0.35) * photoPose.shutterBlurFactor * dt * 0.55;
-      }
-      const posedWheels = baseWheels.map((w, idx) => ({
-        ...w,
-        steerAngleRad: idx < 2 ? photoPose.steerAngleRad : 0,
-        spinAngle: w.spinAngle + this.photoWheelSpinAccum,
-      })) as [WheelTelemetry, WheelTelemetry, WheelTelemetry, WheelTelemetry];
-
-      this.supercar.updateFromSim({
+      this.carVisualSync.update({
         dt,
-        time: this.realTimeSec,
-        wheels: posedWheels,
-        pitchRad: this.physics.pitchRad,
-        rollRad: this.physics.rollRad,
-        activeWingAngleRad: this.physics.activeWingAngleRad,
-        steering: photoPose.steerAngleDeg / 32,
-        brake: this.lastBrake,
-        gear: dtOutPhoto.gear,
-        rpm: dtOutPhoto.rpm,
-        maxRpm: this.physics.drivetrain.redlineRpm,
-        speedKmh: this.physics.speedMs * 3.6,
-        turboPsi: dtOutPhoto.turboPsi,
-        nitrousActive: dtOutPhoto.nitrousActive,
-        backfirePulse: this.backfirePulse,
-        headlightsOn: photoPose.headlightsOn,
+        timeSec: this.realTimeSec,
+        telemetry: telPhoto,
+        tuning: this.tuning,
+        customization: this.customization,
+        brakeInput: this.lastBrake,
         nightFactor: this.sky.getNightFactor(),
         rainFactor: isRaining ? this.worldSettings.rainIntensity : 0,
-        inTunnel: this.physics.inTunnel,
-        tuning: this.tuning,
-        hazardsBlinkOn: photoPose.hazardBlinkOn,
-      });
-
-      this.contactShadow.updateContactShadowAndBounce({
-        brake: this.lastBrake,
-        headlightsOn: photoPose.headlightsOn,
-        nightFactor: this.sky.getNightFactor(),
         wetness: this.builtWorld.wetUniforms.uWetness.value,
-        inTunnel: this.physics.inTunnel,
-        wheels: posedWheels,
+        isPhotoMode: true,
+        photoSettings: this.photoSettings,
       });
 
       this.paintAndRain.setParams({
         timeSec: this.realTimeSec,
-        speedMs: Math.max(this.physics.speedMs, photoPose.shutterBlurFactor * 35),
+        speedMs: Math.max(telPhoto.speedMps, photoPose.shutterBlurFactor * 35),
         isRaining,
         rainIntensity: this.worldSettings.rainIntensity,
         rainBeading: this.graphicsSettings.rainBeading,
@@ -1881,28 +1925,19 @@ export class GameEngine {
       });
     }
 
-    const dtOutNow = this.physics.getLastDrivetrainOutput();
+    const telNow = this.physics.getTelemetry();
     if (this.isPausedPhoto) {
-      this.photoController.update(dt, this.physics.position, this.physics.quaternion);
+      this.photoController.update(dt, telNow.position, telNow.quaternion);
       this.photoSettings = this.photoController.getSettings();
     } else {
-      this.cameraRig.update(
+      this.cameraCtrl.update(
         dt,
         {
-          position: this.physics.position,
-          quaternion: this.physics.quaternion,
-          velocity: this.physics.velocity,
-          speedMs: this.physics.speedMs,
-          rpmNorm: dtOutNow.rpm / this.physics.drivetrain.redlineRpm,
-          driftAngleDeg: this.physics.driftAngleDeg,
-          steering: this.lastSteering,
-          nitrousActive: dtOutNow.nitrousActive,
-          pitchRad: this.physics.pitchRad,
-          rollRad: this.physics.rollRad,
+          telemetry: telNow,
+          steerInput: this.lastSteering,
+          surface: telNow.primarySurface,
           cockpitAnchorLocal: this.supercar.cockpitAnchorLocal,
           hoodAnchorLocal: this.supercar.hoodAnchorLocal,
-          surface: this.physics.primarySurface,
-          gLong: this.physics.gLong,
         },
         this.simTimeSec
       );
@@ -1917,8 +1952,8 @@ export class GameEngine {
     const nightFactorNow = this.sky.getNightFactor();
     this.volumetric.update({
       timeSec: this.realTimeSec,
-      playerS: this.physics.splineS,
-      playerPos: this.physics.position,
+      playerS: telNow.splineS,
+      playerPos: telNow.position,
       cameraPos: this.cameraRig.camera.position,
       spline: this.spline,
       sunDirection: this.sky.sunDirection,
@@ -1926,14 +1961,14 @@ export class GameEngine {
       fogColor: this.sky.fog.color,
       nightFactor: nightFactorNow,
       rainFactor: isRaining ? this.worldSettings.rainIntensity : 0,
-      inTunnel: this.physics.inTunnel,
+      inTunnel: telNow.inTunnel,
       enabled: this.graphicsSettings.volumetricFog,
       sceneFog: this.sky.fog,
     });
 
     const roadWetnessNow = this.builtWorld.wetUniforms.uWetness.value;
     if (this.graphicsSettings.planarReflections && roadWetnessNow > 0.02) {
-      const roadSampleNow = this.spline.sampleAtS(this.physics.splineS);
+      const roadSampleNow = this.spline.sampleAtS(telNow.splineS);
       this.reflectionHideObjs.length = 0;
       collectMeshesByMaterial(
         this.builtWorld.roadSystem.container,
@@ -1978,9 +2013,9 @@ export class GameEngine {
     this.rendererOptimizer.cullHierarchy(this.cameraRig.camera, this.cullRoots, cullMaxDistSq);
 
     this.post.update({
-      speedKmh: this.physics.speedMs * 3.6,
-      nitrousActive: dtOutNow.nitrousActive,
-      inTunnel: this.physics.inTunnel,
+      speedKmh: telNow.speedKmh,
+      nitrousActive: telNow.nitrousActive,
+      inTunnel: telNow.inTunnel,
       isRaining,
       rainIntensity: this.worldSettings.rainIntensity,
       timeSec: this.realTimeSec,
@@ -1993,7 +2028,7 @@ export class GameEngine {
       this.scene,
       this.cameraRig.camera,
       dt,
-      this.physics.inTunnel,
+      telNow.inTunnel,
       isRaining,
       this.worldSettings.rainIntensity
     );
@@ -2012,14 +2047,14 @@ export class GameEngine {
     (window as unknown as Record<string, unknown>).__APEX_DEBUG__ = {
       frame: this.renderFrameCount,
       fps: Number(this.currentFps.toFixed(1)),
-      camMode: this.cameraRig.mode,
+      camMode: this.cameraCtrl.getCameraModeForTelemetry(),
       camPos: this.cameraRig.camera.position.toArray().map((n) => Number(n.toFixed(2))),
-      carPos: this.physics.position.toArray().map((n) => Number(n.toFixed(2))),
+      carPos: telNow.position.toArray().map((n) => Number(n.toFixed(2))),
       worldOffset: this.floatingOrigin.worldOffset.toArray().map((n) => Number(n.toFixed(1))),
-      splineS: Number(this.physics.splineS.toFixed(1)),
+      splineS: Number(telNow.splineS.toFixed(1)),
       biome: natStats.biomePrimary,
-      speedKmh: Number((this.physics.speedMs * 3.6).toFixed(1)),
-      gear: dtOutNow.gearLabel,
+      speedKmh: Number(telNow.speedKmh.toFixed(1)),
+      gear: telNow.gearLabel,
       timeOfDay: this.worldSettings.timeOfDay,
       weather: this.worldSettings.weather,
       paintColor: this.tuning.paintColor,
@@ -2038,10 +2073,10 @@ export class GameEngine {
       cloudStats,
       livingStats,
       roadEventStats,
-      waterDepthM: Number(this.physics.waterDepthM.toFixed(2)),
-      aquaplaneFactor: Number(this.physics.aquaplaneFactor.toFixed(2)),
-      isSubmerged: this.physics.isWaterSubmerged,
-      isHydroLocked: this.physics.isHydroLocked,
+      waterDepthM: Number((telNow.waterDepthM ?? 0).toFixed(2)),
+      aquaplaneFactor: Number((telNow.aquaplaneFactor ?? 0).toFixed(2)),
+      isSubmerged: telNow.isWaterSubmerged ?? false,
+      isHydroLocked: telNow.isHydroLocked ?? false,
       trafficDrawCalls: trafficDc,
       canvasCount: document.querySelectorAll('canvas').length,
       glError: this.renderer.getContext().getError(),
@@ -2049,8 +2084,10 @@ export class GameEngine {
 
     if (this.debugHudEl && this.renderFrameCount % 6 === 0) {
       const glErr = this.renderer.getContext().getError();
+      const pitchDeg = (telNow.pitchRad * 57.2958).toFixed(1);
+      const rollDeg = (telNow.rollRad * 57.2958).toFixed(1);
       this.debugHudEl.textContent =
-        `FPS:${this.currentFps.toFixed(0)} (${perfMetrics.frameMs.toFixed(1)}ms) | Tier:${devProfile.resolvedTier} DPR:${this.renderer.getPixelRatio().toFixed(2)} | GLDraws:${this.renderer.info.render.calls} WorldDC:${worldDrawCalls} | RoadEvt:${roadEventStats.activeZoneS ?? '-'} ConesHit:${roadEventStats.knockedCones} | Living(B:${livingStats.birds} F:${livingStats.fireflies} D:${livingStats.debris}) | Geos:${this.renderer.info.memory.geometries} GL:${glErr}`;
+        `FPS:${this.currentFps.toFixed(0)} (${perfMetrics.frameMs.toFixed(1)}ms) | Tier:${devProfile.resolvedTier} DPR:${this.renderer.getPixelRatio().toFixed(2)} | GLDraws:${this.renderer.info.render.calls} WorldDC:${worldDrawCalls} | Pos(${telNow.position.x.toFixed(1)},${telNow.position.y.toFixed(2)},${telNow.position.z.toFixed(1)}) PR(${pitchDeg},${rollDeg}) S:${telNow.splineS.toFixed(1)} | GL:${glErr}`;
     }
 
     // Emit HUD telemetry at ~30Hz
@@ -2063,12 +2100,13 @@ export class GameEngine {
 
   private buildMinimapPoints(): MinimapSample[] {
     const pts: MinimapSample[] = [];
-    this.tmpFwd.set(0, 0, -1).applyQuaternion(this.physics.quaternion);
-    this.tmpRight.set(1, 0, 0).applyQuaternion(this.physics.quaternion);
-    const startS = Math.max(0, this.physics.splineS - 40);
+    const tel = this.physics.getTelemetry();
+    this.tmpFwd.set(0, 0, -1).applyQuaternion(tel.quaternion);
+    this.tmpRight.set(1, 0, 0).applyQuaternion(tel.quaternion);
+    const startS = Math.max(0, tel.splineS - 40);
     for (let i = 0; i <= 18; i++) {
       const sp = this.spline.sampleAtS(startS + i * 16);
-      this.tmpRel.copy(sp.pos).sub(this.physics.position);
+      this.tmpRel.copy(sp.pos).sub(tel.position);
       pts.push({
         x: THREE.MathUtils.clamp(this.tmpRel.dot(this.tmpRight) / 140, -1, 1),
         y: THREE.MathUtils.clamp(this.tmpRel.dot(this.tmpFwd) / 220, -1, 1),
@@ -2079,19 +2117,21 @@ export class GameEngine {
 
   private emitTelemetryNow(): void {
     if (!this.onTelemetryCb) return;
-    const dtOut = this.physics.getLastDrivetrainOutput();
-    const speedKmh = this.physics.speedMs * 3.6;
-    const biome = sampleBiomeBlend(this.physics.splineS);
+    const tel = this.physics.getTelemetry();
+    const pt = this.physics.getPowertrain();
+    const dtOut = pt.getState();
+    const speedKmh = tel.speedKmh;
+    const biome = sampleBiomeBlend(tel.splineS);
 
     const now = performance.now();
     const freshFeed = this.eventFeed.filter((e) => now - e.timestamp < 3600);
 
     this.onTelemetryCb({
-      speedMs: this.physics.speedMs,
+      speedMs: tel.speedMps,
       speedKmh,
       speedMph: speedKmh * 0.621371,
       rpm: dtOut.rpm,
-      maxRpm: this.physics.drivetrain.redlineRpm,
+      maxRpm: pt.redlineRpm,
       gear: dtOut.gear,
       gearLabel: dtOut.gearLabel,
       throttle: this.lastThrottle,
@@ -2099,27 +2139,27 @@ export class GameEngine {
       handbrake: this.lastHandbrake,
       steering: this.lastSteering,
       turboPsi: dtOut.turboPsi,
-      nitrousPct: dtOut.nitrousPct,
-      nitrousActive: dtOut.nitrousActive,
+      nitrousPct: tel.nitroCharge,
+      nitrousActive: tel.nitrousActive,
       backfirePulse: this.backfirePulse,
       bovPulse: this.bovPulse,
-      gLat: this.physics.gLat,
-      gLong: this.physics.gLong,
-      pitchRad: this.physics.pitchRad,
-      rollRad: this.physics.rollRad,
-      yawRate: this.physics.angularVelocity.y,
-      driftAngleDeg: this.physics.driftAngleDeg,
-      isDrifting: this.physics.isDrifting,
-      drsActive: this.physics.drsActive,
-      airbrakeActive: this.physics.airbrakeActive,
-      inTunnel: this.physics.inTunnel,
-      slipstreaming: this.physics.slipstreamBoost > 0.15,
-      absActive: this.physics.absActive,
-      tcsActive: this.physics.tcsActive,
-      escActive: this.physics.escActive,
-      wheels: this.physics.getWheelTelemetry(),
-      distanceKm: this.physics.distanceMeters / 1000,
-      splineS: this.physics.splineS,
+      gLat: dtOut.gLat,
+      gLong: dtOut.gLong,
+      pitchRad: tel.pitchRad,
+      rollRad: tel.rollRad,
+      yawRate: this.physics.getChassisBody().angularVelocity.y,
+      driftAngleDeg: tel.driftAngleDeg,
+      isDrifting: tel.isDrifting,
+      drsActive: tel.drsActive,
+      airbrakeActive: tel.airbrakeActive,
+      inTunnel: tel.inTunnel,
+      slipstreaming: this.lastSlipstreamStrength > 0.15,
+      absActive: this.physics.isAbsActive(),
+      tcsActive: this.physics.isTcsActive(),
+      escActive: this.physics.isEscActive(),
+      wheels: this.carVisualSync.getWheelTelemetry(),
+      distanceKm: tel.distanceMeters / 1000,
+      splineS: tel.splineS,
       biome: biome.primary.id,
       biomeName: biome.primary.name,
       biomeProgress: biome.biomeProgress,
@@ -2135,14 +2175,14 @@ export class GameEngine {
       fps: this.currentFps,
       mechanicalHealth: Math.round(this.physics.mechanicalHealth * 100),
       headlightsOn: this.isHeadlightsActive(),
-      cameraMode: this.cameraRig.mode,
+      cameraMode: this.cameraCtrl.getCameraModeForTelemetry(),
       isPhotoMode: this.isPausedPhoto,
       customModelName: this.customCar?.name ?? null,
-      waterDepthM: this.physics.waterDepthM,
-      aquaplaneFactor: this.physics.aquaplaneFactor,
-      isSubmerged: this.physics.isWaterSubmerged,
-      isHydroLocked: this.physics.isHydroLocked,
-      waterAlert: this.physics.waterAlert,
+      waterDepthM: tel.waterDepthM ?? 0,
+      aquaplaneFactor: tel.aquaplaneFactor ?? 0,
+      isSubmerged: tel.isWaterSubmerged ?? false,
+      isHydroLocked: tel.isHydroLocked ?? false,
+      waterAlert: tel.waterAlert ?? null,
       modeState: this.modeState,
       customization: this.customization,
       inShowroom: this.showroomOpen,
@@ -2160,7 +2200,10 @@ export class GameEngine {
     window.removeEventListener('pointerdown', this.unlockAudioHandler);
     window.removeEventListener('keydown', this.unlockAudioHandler);
     this.input.dispose();
+    this.physics.dispose();
+    this.roadColliders.dispose();
     this.photoController.dispose();
+    this.cameraCtrl.dispose();
     this.cameraRig.dispose();
     this.post.dispose();
     this.rendererOptimizer.dispose();

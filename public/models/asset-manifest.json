@@ -1,0 +1,2940 @@
+{
+  "project": "APEX INFINITE",
+  "blenderVersion": "5.3.1",
+  "gltfForwardAxis": "-Z",
+  "dracoEnabled": false,
+  "imageFormat": "WEBP",
+  "updatedAt": "2026-12-17T20:15:51.290Z",
+  "assets": [
+    {
+      "id": 1,
+      "name": "player-apex-supercar",
+      "category": "player",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/player/player-apex-supercar.glb",
+      "glbWebPath": "/models/player/player-apex-supercar.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/player/player-apex-supercar.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/player-apex-supercar_34.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/player-apex-supercar_side.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/player-apex-supercar_rear.png"
+      ],
+      "triangleCount": 22138,
+      "vertexCount": 17138,
+      "fileSizeBytes": 208776,
+      "fileSizeHuman": "203.9 KB",
+      "dimensionsMeters": {
+        "width": 2.255,
+        "height": 1.149,
+        "length": 4.64
+      },
+      "boundsMin": {
+        "x": -1.1274,
+        "y": 0,
+        "z": -2.3201
+      },
+      "boundsMax": {
+        "x": 1.1274,
+        "y": 1.1487,
+        "z": 2.3201
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Alloy_Rim_Mat",
+        "Blinker_Amber_Mat",
+        "Brake_Caliper_Mat",
+        "Brake_Rotor_Mat",
+        "Carbon_Aero_Mat",
+        "Chrome_Mat",
+        "Glass_Tinted_Mat",
+        "Headlight_Emitter_Mat",
+        "Headlight_Glass_Mat",
+        "Interior_Cabin_Mat",
+        "Paint_Player_Mat",
+        "Taillight_Emitter_Mat",
+        "Tire_Rubber_Mat",
+        "Trim_Dark_Mat",
+        "Wheelwell_Liner_Mat"
+      ],
+      "childNodes": [
+        "Paint_Body",
+        "Wheelwell_Liners",
+        "Carbon_Aero",
+        "Active_Spoiler",
+        "Glass_Windows",
+        "Trim_Dark",
+        "Trim_Chrome",
+        "Interior_Cabin",
+        "Steering_Wheel",
+        "Headlight_Emitter",
+        "Headlight_Glass",
+        "Taillight_Emitter",
+        "Taillight_Glass",
+        "Brake_ThirdLight",
+        "Blinker_FL",
+        "Blinker_FR",
+        "Blinker_RL",
+        "Blinker_RR",
+        "Wheel_FL",
+        "Wheel_FR",
+        "Wheel_RL",
+        "Wheel_RR",
+        "Rotor_FL",
+        "Caliper_FL",
+        "Rotor_FR",
+        "Caliper_FR",
+        "Rotor_RL",
+        "Caliper_RL",
+        "Rotor_RR",
+        "Caliper_RR"
+      ],
+      "anchors": {
+        "wheelCenters": {
+          "fl": [
+            -0.85,
+            0.3464,
+            -1.3601
+          ],
+          "fr": [
+            0.85,
+            0.3464,
+            -1.3601
+          ],
+          "rl": [
+            -0.87,
+            0.3614,
+            1.3399
+          ],
+          "rr": [
+            0.87,
+            0.3614,
+            1.3399
+          ]
+        },
+        "wheelRadius": 0.345,
+        "rearWheelRadius": 0.36,
+        "headlights": [
+          [
+            -0.68,
+            0.4714,
+            -2.0401
+          ],
+          [
+            0.68,
+            0.4714,
+            -2.0401
+          ]
+        ],
+        "taillights": [
+          [
+            -0.66,
+            0.6414,
+            2.2499
+          ],
+          [
+            0.66,
+            0.6414,
+            2.2499
+          ]
+        ],
+        "exhausts": [
+          [
+            -0.42,
+            0.3414,
+            2.2799
+          ],
+          [
+            -0.29,
+            0.3414,
+            2.2799
+          ],
+          [
+            0.29,
+            0.3414,
+            2.2799
+          ],
+          [
+            0.42,
+            0.3414,
+            2.2799
+          ]
+        ],
+        "cockpitCam": [
+          -0.34,
+          0.9814,
+          -0.0201
+        ],
+        "hoodCam": [
+          0,
+          0.8814,
+          -1.3501
+        ],
+        "extra": {
+          "activeSpoilerPivot": [
+            0,
+            0.9614,
+            2.0499
+          ],
+          "steeringWheelPivot": [
+            -0.34,
+            0.7214,
+            -0.3401
+          ]
+        }
+      },
+      "notes": "Hero mid-engine supercar; Active_Spoiler rear hinge pivot; Steering_Wheel column pivot; 36-seg wheels + stationary calipers."
+    },
+    {
+      "id": 2,
+      "name": "npc-1980s-coupe",
+      "category": "traffic",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/traffic/npc-1980s-coupe.glb",
+      "glbWebPath": "/models/traffic/npc-1980s-coupe.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/traffic/npc-1980s-coupe.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-1980s-coupe_34.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-1980s-coupe_side.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-1980s-coupe_rear.png"
+      ],
+      "triangleCount": 10814,
+      "vertexCount": 12254,
+      "fileSizeBytes": 139860,
+      "fileSizeHuman": "136.6 KB",
+      "dimensionsMeters": {
+        "width": 1.959,
+        "height": 1.233,
+        "length": 4.38
+      },
+      "boundsMin": {
+        "x": -0.9795,
+        "y": 0,
+        "z": -2.19
+      },
+      "boundsMax": {
+        "x": 0.9795,
+        "y": 1.2329,
+        "z": 2.19
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Alloy_Rim_Mat",
+        "Blinker_Amber_Mat",
+        "Brake_Caliper_NPC_Mat",
+        "Brake_Rotor_Mat",
+        "Chrome_Mat",
+        "Glass_Tinted_Mat",
+        "Headlight_Emitter_Mat",
+        "Headlight_Glass_Mat",
+        "Interior_Cabin_Mat",
+        "Paint_Body_Mat",
+        "Taillight_Emitter_Mat",
+        "Tire_Rubber_Mat",
+        "Trim_Dark_Mat",
+        "Wheelwell_Liner_Mat"
+      ],
+      "childNodes": [
+        "Paint_Body",
+        "Wheelwell_Liners",
+        "Glass_Windows",
+        "Interior_Cabin",
+        "Trim_Dark",
+        "Trim_Chrome",
+        "Headlight_Emitter",
+        "Headlight_Glass",
+        "Taillight_Emitter",
+        "Taillight_Glass",
+        "Brake_ThirdLight",
+        "Blinker_FL",
+        "Blinker_FR",
+        "Blinker_RL",
+        "Blinker_RR",
+        "Wheel_FL",
+        "Wheel_FR",
+        "Wheel_RL",
+        "Wheel_RR",
+        "Rotor_FL",
+        "Caliper_FL",
+        "Rotor_FR",
+        "Caliper_FR",
+        "Rotor_RL",
+        "Caliper_RL",
+        "Rotor_RR",
+        "Caliper_RR"
+      ],
+      "anchors": {
+        "wheelCenters": {
+          "fl": [
+            -0.8,
+            0.3213,
+            -1.31
+          ],
+          "fr": [
+            0.8,
+            0.3213,
+            -1.31
+          ],
+          "rl": [
+            -0.81,
+            0.3213,
+            1.29
+          ],
+          "rr": [
+            0.81,
+            0.3213,
+            1.29
+          ]
+        },
+        "wheelRadius": 0.32,
+        "headlights": [
+          [
+            -0.58,
+            0.4213,
+            -2.11
+          ],
+          [
+            0.58,
+            0.4213,
+            -2.11
+          ]
+        ],
+        "taillights": [
+          [
+            -0.58,
+            0.6213,
+            2.1
+          ],
+          [
+            0.58,
+            0.6213,
+            2.1
+          ]
+        ],
+        "exhausts": [
+          [
+            -0.42,
+            0.2813,
+            2.12
+          ],
+          [
+            0.42,
+            0.2813,
+            2.12
+          ]
+        ],
+        "extra": {}
+      },
+      "notes": "1980s wedge coupe; louver slats, mesh turbine wheels, neutral paint for Three.js recoloring."
+    },
+    {
+      "id": 3,
+      "name": "npc-sports-sedan",
+      "category": "traffic",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/traffic/npc-sports-sedan.glb",
+      "glbWebPath": "/models/traffic/npc-sports-sedan.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/traffic/npc-sports-sedan.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-sports-sedan_34.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-sports-sedan_side.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-sports-sedan_rear.png"
+      ],
+      "triangleCount": 10536,
+      "vertexCount": 11730,
+      "fileSizeBytes": 137496,
+      "fileSizeHuman": "134.3 KB",
+      "dimensionsMeters": {
+        "width": 2.011,
+        "height": 1.478,
+        "length": 4.78
+      },
+      "boundsMin": {
+        "x": -1.0053,
+        "y": 0,
+        "z": -2.39
+      },
+      "boundsMax": {
+        "x": 1.0053,
+        "y": 1.4784,
+        "z": 2.39
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Alloy_Rim_Mat",
+        "Blinker_Amber_Mat",
+        "Brake_Caliper_NPC_Mat",
+        "Brake_Rotor_Mat",
+        "Chrome_Mat",
+        "Glass_Tinted_Mat",
+        "Headlight_Emitter_Mat",
+        "Headlight_Glass_Mat",
+        "Interior_Cabin_Mat",
+        "Paint_Body_Mat",
+        "Taillight_Emitter_Mat",
+        "Tire_Rubber_Mat",
+        "Trim_Dark_Mat",
+        "Wheelwell_Liner_Mat"
+      ],
+      "childNodes": [
+        "Paint_Body",
+        "Wheelwell_Liners",
+        "Glass_Windows",
+        "Interior_Cabin",
+        "Trim_Dark",
+        "Trim_Chrome",
+        "Headlight_Emitter",
+        "Headlight_Glass",
+        "Taillight_Emitter",
+        "Taillight_Glass",
+        "Brake_ThirdLight",
+        "Blinker_FL",
+        "Blinker_FR",
+        "Blinker_RL",
+        "Blinker_RR",
+        "Wheel_FL",
+        "Wheel_FR",
+        "Wheel_RL",
+        "Wheel_RR",
+        "Rotor_FL",
+        "Caliper_FL",
+        "Rotor_FR",
+        "Caliper_FR",
+        "Rotor_RL",
+        "Caliper_RL",
+        "Rotor_RR",
+        "Caliper_RR"
+      ],
+      "anchors": {
+        "wheelCenters": {
+          "fl": [
+            -0.82,
+            0.3313,
+            -1.43
+          ],
+          "fr": [
+            0.82,
+            0.3313,
+            -1.43
+          ],
+          "rl": [
+            -0.82,
+            0.3313,
+            1.43
+          ],
+          "rr": [
+            0.82,
+            0.3313,
+            1.43
+          ]
+        },
+        "wheelRadius": 0.33,
+        "headlights": [
+          [
+            -0.64,
+            0.5513,
+            -2.25
+          ],
+          [
+            0.64,
+            0.5513,
+            -2.25
+          ]
+        ],
+        "taillights": [
+          [
+            -0.64,
+            0.7613,
+            2.31
+          ],
+          [
+            0.64,
+            0.7613,
+            2.31
+          ]
+        ],
+        "exhausts": [
+          [
+            -0.42,
+            0.2613,
+            2.33
+          ],
+          [
+            0.42,
+            0.2613,
+            2.33
+          ]
+        ],
+        "extra": {}
+      },
+      "notes": "Executive fastback sedan with shark-fin antenna, split 10-spoke rims, twin oval exhausts."
+    },
+    {
+      "id": 4,
+      "name": "npc-hot-hatch",
+      "category": "traffic",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/traffic/npc-hot-hatch.glb",
+      "glbWebPath": "/models/traffic/npc-hot-hatch.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/traffic/npc-hot-hatch.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-hot-hatch_34.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-hot-hatch_side.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-hot-hatch_rear.png"
+      ],
+      "triangleCount": 10534,
+      "vertexCount": 11757,
+      "fileSizeBytes": 137076,
+      "fileSizeHuman": "133.9 KB",
+      "dimensionsMeters": {
+        "width": 1.919,
+        "height": 1.423,
+        "length": 4.18
+      },
+      "boundsMin": {
+        "x": -0.9595,
+        "y": 0,
+        "z": -2.09
+      },
+      "boundsMax": {
+        "x": 0.9595,
+        "y": 1.4232,
+        "z": 2.09
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Alloy_Rim_Mat",
+        "Blinker_Amber_Mat",
+        "Brake_Caliper_NPC_Mat",
+        "Brake_Rotor_Mat",
+        "Chrome_Mat",
+        "Glass_Tinted_Mat",
+        "Headlight_Emitter_Mat",
+        "Headlight_Glass_Mat",
+        "Interior_Cabin_Mat",
+        "Paint_Body_Mat",
+        "Taillight_Emitter_Mat",
+        "Tire_Rubber_Mat",
+        "Trim_Dark_Mat",
+        "Wheelwell_Liner_Mat"
+      ],
+      "childNodes": [
+        "Paint_Body",
+        "Wheelwell_Liners",
+        "Glass_Windows",
+        "Interior_Cabin",
+        "Trim_Dark",
+        "Trim_Chrome",
+        "Headlight_Emitter",
+        "Headlight_Glass",
+        "Taillight_Emitter",
+        "Taillight_Glass",
+        "Brake_ThirdLight",
+        "Blinker_FL",
+        "Blinker_FR",
+        "Blinker_RL",
+        "Blinker_RR",
+        "Wheel_FL",
+        "Wheel_FR",
+        "Wheel_RL",
+        "Wheel_RR",
+        "Rotor_FL",
+        "Caliper_FL",
+        "Rotor_FR",
+        "Caliper_FR",
+        "Rotor_RL",
+        "Caliper_RL",
+        "Rotor_RR",
+        "Caliper_RR"
+      ],
+      "anchors": {
+        "wheelCenters": {
+          "fl": [
+            -0.79,
+            0.3213,
+            -1.27
+          ],
+          "fr": [
+            0.79,
+            0.3213,
+            -1.27
+          ],
+          "rl": [
+            -0.79,
+            0.3213,
+            1.25
+          ],
+          "rr": [
+            0.79,
+            0.3213,
+            1.25
+          ]
+        },
+        "wheelRadius": 0.32,
+        "headlights": [
+          [
+            -0.6,
+            0.5613,
+            -1.99
+          ],
+          [
+            0.6,
+            0.5613,
+            -1.99
+          ]
+        ],
+        "taillights": [
+          [
+            -0.6,
+            0.7813,
+            1.99
+          ],
+          [
+            0.6,
+            0.7813,
+            1.99
+          ]
+        ],
+        "exhausts": [
+          [
+            -0.42,
+            0.2613,
+            2.03
+          ],
+          [
+            0.42,
+            0.2613,
+            2.03
+          ]
+        ],
+        "extra": {}
+      },
+      "notes": "5-door sport compact hot hatch with upright rear glass & roof spoiler."
+    },
+    {
+      "id": 5,
+      "name": "npc-performance-suv",
+      "category": "traffic",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/traffic/npc-performance-suv.glb",
+      "glbWebPath": "/models/traffic/npc-performance-suv.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/traffic/npc-performance-suv.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-performance-suv_34.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-performance-suv_side.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-performance-suv_rear.png"
+      ],
+      "triangleCount": 10742,
+      "vertexCount": 12223,
+      "fileSizeBytes": 135424,
+      "fileSizeHuman": "132.2 KB",
+      "dimensionsMeters": {
+        "width": 2.14,
+        "height": 1.716,
+        "length": 4.89
+      },
+      "boundsMin": {
+        "x": -1.07,
+        "y": 0,
+        "z": -2.445
+      },
+      "boundsMax": {
+        "x": 1.07,
+        "y": 1.7165,
+        "z": 2.445
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Alloy_Rim_Mat",
+        "Blinker_Amber_Mat",
+        "Brake_Caliper_NPC_Mat",
+        "Brake_Rotor_Mat",
+        "Chrome_Mat",
+        "Glass_Tinted_Mat",
+        "Headlight_Emitter_Mat",
+        "Headlight_Glass_Mat",
+        "Interior_Cabin_Mat",
+        "Paint_Body_Mat",
+        "Taillight_Emitter_Mat",
+        "Tire_Rubber_Mat",
+        "Trim_Dark_Mat",
+        "Wheelwell_Liner_Mat"
+      ],
+      "childNodes": [
+        "Paint_Body",
+        "Wheelwell_Liners",
+        "Glass_Windows",
+        "Interior_Cabin",
+        "Trim_Dark",
+        "Trim_Chrome",
+        "Headlight_Emitter",
+        "Headlight_Glass",
+        "Taillight_Emitter",
+        "Taillight_Glass",
+        "Brake_ThirdLight",
+        "Blinker_FL",
+        "Blinker_FR",
+        "Blinker_RL",
+        "Blinker_RR",
+        "Wheel_FL",
+        "Wheel_FR",
+        "Wheel_RL",
+        "Wheel_RR",
+        "Rotor_FL",
+        "Caliper_FL",
+        "Rotor_FR",
+        "Caliper_FR",
+        "Rotor_RL",
+        "Caliper_RL",
+        "Rotor_RR",
+        "Caliper_RR"
+      ],
+      "anchors": {
+        "wheelCenters": {
+          "fl": [
+            -0.86,
+            0.3815,
+            -1.465
+          ],
+          "fr": [
+            0.86,
+            0.3815,
+            -1.465
+          ],
+          "rl": [
+            -0.86,
+            0.3815,
+            1.455
+          ],
+          "rr": [
+            0.86,
+            0.3815,
+            1.455
+          ]
+        },
+        "wheelRadius": 0.38,
+        "headlights": [
+          [
+            -0.68,
+            0.7815,
+            -2.305
+          ],
+          [
+            0.68,
+            0.7815,
+            -2.305
+          ]
+        ],
+        "taillights": [
+          [
+            -0.68,
+            0.9615,
+            2.335
+          ],
+          [
+            0.68,
+            0.9615,
+            2.335
+          ]
+        ],
+        "exhausts": [
+          [
+            -0.42,
+            0.3415,
+            2.385
+          ],
+          [
+            0.42,
+            0.3415,
+            2.385
+          ]
+        ],
+        "extra": {}
+      },
+      "notes": "Full-size performance SUV (0.22m clearance), roof rails, running boards, 6-spoke wheels."
+    },
+    {
+      "id": 6,
+      "name": "npc-box-truck",
+      "category": "traffic",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/traffic/npc-box-truck.glb",
+      "glbWebPath": "/models/traffic/npc-box-truck.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/traffic/npc-box-truck.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-box-truck_34.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-box-truck_side.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-box-truck_rear.png"
+      ],
+      "triangleCount": 9688,
+      "vertexCount": 11366,
+      "fileSizeBytes": 131904,
+      "fileSizeHuman": "128.8 KB",
+      "dimensionsMeters": {
+        "width": 2.66,
+        "height": 3.197,
+        "length": 7.5
+      },
+      "boundsMin": {
+        "x": -1.33,
+        "y": 0,
+        "z": -3.75
+      },
+      "boundsMax": {
+        "x": 1.33,
+        "y": 3.1968,
+        "z": 3.75
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Alloy_Rim_Mat",
+        "Blinker_Amber_Mat",
+        "Brake_Caliper_NPC_Mat",
+        "Brake_Rotor_Mat",
+        "Chrome_Mat",
+        "Corrugated_Cargo_Mat",
+        "DOT_Tape_Mat",
+        "Glass_Tinted_Mat",
+        "Headlight_Emitter_Mat",
+        "Headlight_Glass_Mat",
+        "Interior_Cabin_Mat",
+        "Paint_Body_Mat",
+        "Taillight_Emitter_Mat",
+        "Tire_Rubber_Mat",
+        "Trim_Dark_Mat",
+        "Wheelwell_Liner_Mat"
+      ],
+      "childNodes": [
+        "Paint_Body",
+        "Wheelwell_Liners",
+        "Cargo_Box",
+        "Trim_Dark",
+        "DOT_Conspicuity",
+        "Glass_Windows",
+        "Interior_Cabin",
+        "Headlight_Emitter",
+        "Headlight_Glass",
+        "Taillight_Emitter",
+        "Taillight_Glass",
+        "Roof_Markers",
+        "Blinker_FL",
+        "Blinker_FR",
+        "Blinker_RL",
+        "Blinker_RR",
+        "Wheel_FL",
+        "Wheel_FR",
+        "Wheel_RL",
+        "Wheel_RR",
+        "Rotor_FL",
+        "Caliper_FL",
+        "Rotor_FR",
+        "Caliper_FR"
+      ],
+      "anchors": {
+        "wheelCenters": {
+          "fl": [
+            -1.02,
+            0.4518,
+            -2.53
+          ],
+          "fr": [
+            1.02,
+            0.4518,
+            -2.53
+          ],
+          "rl": [
+            -1.02,
+            0.4518,
+            1.97
+          ],
+          "rr": [
+            1.02,
+            0.4518,
+            1.97
+          ]
+        },
+        "wheelRadius": 0.45,
+        "headlights": [
+          [
+            -0.86,
+            0.8618,
+            -3.66
+          ],
+          [
+            0.86,
+            0.8618,
+            -3.66
+          ]
+        ],
+        "taillights": [
+          [
+            -0.92,
+            0.7418,
+            3.66
+          ],
+          [
+            0.92,
+            0.7418,
+            3.66
+          ]
+        ],
+        "exhausts": [
+          [
+            -0.65,
+            0.5018,
+            2.52
+          ]
+        ],
+        "extra": {}
+      },
+      "notes": "Medium-duty urban COE delivery box truck with corrugated cargo box, frame rails, DOT tape."
+    },
+    {
+      "id": 7,
+      "name": "npc-semi-tractor",
+      "category": "traffic",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/traffic/npc-semi-tractor.glb",
+      "glbWebPath": "/models/traffic/npc-semi-tractor.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/traffic/npc-semi-tractor.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-semi-tractor_34.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-semi-tractor_side.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-semi-tractor_rear.png"
+      ],
+      "triangleCount": 12692,
+      "vertexCount": 13970,
+      "fileSizeBytes": 149208,
+      "fileSizeHuman": "145.7 KB",
+      "dimensionsMeters": {
+        "width": 2.66,
+        "height": 3.827,
+        "length": 7.39
+      },
+      "boundsMin": {
+        "x": -1.33,
+        "y": 0,
+        "z": -3.695
+      },
+      "boundsMax": {
+        "x": 1.33,
+        "y": 3.827,
+        "z": 3.695
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Alloy_Rim_Mat",
+        "Blinker_Amber_Mat",
+        "Brake_Caliper_NPC_Mat",
+        "Brake_Rotor_Mat",
+        "Chrome_Mat",
+        "Glass_Tinted_Mat",
+        "Headlight_Emitter_Mat",
+        "Headlight_Glass_Mat",
+        "Interior_Cabin_Mat",
+        "Paint_Body_Mat",
+        "Taillight_Emitter_Mat",
+        "Tire_Rubber_Mat",
+        "Trim_Dark_Mat",
+        "Wheelwell_Liner_Mat"
+      ],
+      "childNodes": [
+        "Paint_Body",
+        "Wheelwell_Liners",
+        "Trim_Dark",
+        "Trim_Chrome",
+        "Glass_Windows",
+        "Interior_Cabin",
+        "Headlight_Emitter",
+        "Headlight_Glass",
+        "Taillight_Emitter",
+        "Taillight_Glass",
+        "Roof_Markers",
+        "Blinker_FL",
+        "Blinker_FR",
+        "Blinker_RL",
+        "Blinker_RR",
+        "Wheel_FL",
+        "Wheel_FR",
+        "Wheel_RL1",
+        "Wheel_RL2",
+        "Wheel_RR1",
+        "Wheel_RR2",
+        "Rotor_FL",
+        "Caliper_FL",
+        "Rotor_FR",
+        "Caliper_FR"
+      ],
+      "anchors": {
+        "wheelCenters": {
+          "fl": [
+            -1.04,
+            0.502,
+            -2.465
+          ],
+          "fr": [
+            1.04,
+            0.502,
+            -2.465
+          ],
+          "rl1": [
+            -1.04,
+            0.502,
+            1.705
+          ],
+          "rl2": [
+            -1.04,
+            0.502,
+            2.905
+          ],
+          "rr1": [
+            1.04,
+            0.502,
+            1.705
+          ],
+          "rr2": [
+            1.04,
+            0.502,
+            2.905
+          ]
+        },
+        "wheelRadius": 0.5,
+        "headlights": [
+          [
+            -0.94,
+            0.942,
+            -3.135
+          ],
+          [
+            0.94,
+            0.942,
+            -3.135
+          ]
+        ],
+        "taillights": [
+          [
+            -0.78,
+            0.722,
+            3.675
+          ],
+          [
+            0.78,
+            0.722,
+            3.675
+          ]
+        ],
+        "exhausts": [
+          [
+            -1.14,
+            3.822,
+            1.015
+          ],
+          [
+            1.14,
+            3.822,
+            1.015
+          ]
+        ],
+        "extra": {
+          "fifthWheel": [
+            0,
+            1.112,
+            2.305
+          ]
+        }
+      },
+      "notes": "Long-nose highway semi-tractor with chrome stacks, fifth-wheel hitch, tandem dual-tire rear axles."
+    },
+    {
+      "id": 8,
+      "name": "npc-semi-trailer",
+      "category": "traffic",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/traffic/npc-semi-trailer.glb",
+      "glbWebPath": "/models/traffic/npc-semi-trailer.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/traffic/npc-semi-trailer.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-semi-trailer_34.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-semi-trailer_side.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/npc-semi-trailer_rear.png"
+      ],
+      "triangleCount": 7416,
+      "vertexCount": 8784,
+      "fileSizeBytes": 109672,
+      "fileSizeHuman": "107.1 KB",
+      "dimensionsMeters": {
+        "width": 2.66,
+        "height": 4.032,
+        "length": 14.15
+      },
+      "boundsMin": {
+        "x": -1.33,
+        "y": 0,
+        "z": -7.075
+      },
+      "boundsMax": {
+        "x": 1.33,
+        "y": 4.032,
+        "z": 7.075
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Alloy_Rim_Mat",
+        "Blinker_Amber_Mat",
+        "Chrome_Mat",
+        "Corrugated_Cargo_Mat",
+        "DOT_Tape_Mat",
+        "Headlight_Glass_Mat",
+        "Paint_Body_Mat",
+        "Taillight_Emitter_Mat",
+        "Tire_Rubber_Mat",
+        "Trim_Dark_Mat"
+      ],
+      "childNodes": [
+        "Cargo_Box",
+        "Paint_Body",
+        "Trim_Dark",
+        "Trim_Chrome",
+        "DOT_Conspicuity",
+        "Taillight_Emitter",
+        "Taillight_Glass",
+        "Roof_Markers",
+        "Blinker_RL",
+        "Blinker_RR",
+        "Wheel_RL1",
+        "Wheel_RL2",
+        "Wheel_RR1",
+        "Wheel_RR2"
+      ],
+      "anchors": {
+        "wheelCenters": {
+          "rl1": [
+            -1.04,
+            0.502,
+            4.805
+          ],
+          "rl2": [
+            -1.04,
+            0.502,
+            6.055
+          ],
+          "rr1": [
+            1.04,
+            0.502,
+            4.805
+          ],
+          "rr2": [
+            1.04,
+            0.502,
+            6.055
+          ]
+        },
+        "wheelRadius": 0.5,
+        "headlights": [],
+        "taillights": [
+          [
+            -0.94,
+            1.052,
+            7.025
+          ],
+          [
+            0.94,
+            1.052,
+            7.025
+          ]
+        ],
+        "exhausts": [],
+        "extra": {
+          "kingpin": [
+            0,
+            1.242,
+            -5.545
+          ]
+        }
+      },
+      "notes": "Dry-van semi-trailer with nose reefer unit, landing gear, DOT tape, kingpin hitch anchor."
+    },
+    {
+      "id": 9,
+      "name": "tree-alpine-pine",
+      "category": "foliage",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/foliage/tree-alpine-pine.glb",
+      "glbWebPath": "/models/foliage/tree-alpine-pine.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/foliage/tree-alpine-pine.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/tree-alpine-pine_34.png"
+      ],
+      "triangleCount": 8726,
+      "vertexCount": 8144,
+      "fileSizeBytes": 270560,
+      "fileSizeHuman": "264.2 KB",
+      "dimensionsMeters": {
+        "width": 9.802,
+        "height": 16.48,
+        "length": 10.165
+      },
+      "boundsMin": {
+        "x": -4.9011,
+        "y": 0,
+        "z": -5.0824
+      },
+      "boundsMax": {
+        "x": 4.9011,
+        "y": 16.4803,
+        "z": 5.0824
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Bark_Pine_Mat",
+        "Foliage_Alpha_Pine_Mat"
+      ],
+      "childNodes": [
+        "Trunk_Bark",
+        "Canopy_Foliage"
+      ],
+      "anchors": {
+        "extra": {}
+      },
+      "notes": "Douglas Fir / Ponderosa Pine with bowed trunk, root buttresses, 16 tiered drooping bough whorls."
+    },
+    {
+      "id": 10,
+      "name": "tree-coastal-cypress",
+      "category": "foliage",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/foliage/tree-coastal-cypress.glb",
+      "glbWebPath": "/models/foliage/tree-coastal-cypress.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/foliage/tree-coastal-cypress.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/tree-coastal-cypress_34.png"
+      ],
+      "triangleCount": 1336,
+      "vertexCount": 1311,
+      "fileSizeBytes": 212720,
+      "fileSizeHuman": "207.7 KB",
+      "dimensionsMeters": {
+        "width": 9.802,
+        "height": 11.771,
+        "length": 9.487
+      },
+      "boundsMin": {
+        "x": -4.9008,
+        "y": 0,
+        "z": -4.7436
+      },
+      "boundsMax": {
+        "x": 4.9008,
+        "y": 11.7712,
+        "z": 4.7436
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Bark_Oak_Mat",
+        "Foliage_Alpha_Cypress_Mat"
+      ],
+      "childNodes": [
+        "Trunk_Bark",
+        "Canopy_Foliage"
+      ],
+      "anchors": {
+        "extra": {}
+      },
+      "notes": "Wind-sculpted Monterey Cypress leaning asymmetrically with flat-layered emerald-olive pads."
+    },
+    {
+      "id": 11,
+      "name": "tree-valley-oak",
+      "category": "foliage",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/foliage/tree-valley-oak.glb",
+      "glbWebPath": "/models/foliage/tree-valley-oak.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/foliage/tree-valley-oak.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/tree-valley-oak_34.png"
+      ],
+      "triangleCount": 3182,
+      "vertexCount": 3260,
+      "fileSizeBytes": 220884,
+      "fileSizeHuman": "215.7 KB",
+      "dimensionsMeters": {
+        "width": 12.403,
+        "height": 11.652,
+        "length": 12.105
+      },
+      "boundsMin": {
+        "x": -6.2015,
+        "y": 0,
+        "z": -6.0523
+      },
+      "boundsMax": {
+        "x": 6.2015,
+        "y": 11.6519,
+        "z": 6.0523
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Bark_Oak_Mat",
+        "Foliage_Alpha_Oak_Mat"
+      ],
+      "childNodes": [
+        "Trunk_Bark",
+        "Canopy_Foliage"
+      ],
+      "anchors": {
+        "extra": {}
+      },
+      "notes": "Broad spreading Valley Oak with buttressed trunk, forked limbs, asymmetric serrated leaf crown."
+    },
+    {
+      "id": 12,
+      "name": "tree-coastal-palm",
+      "category": "foliage",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/foliage/tree-coastal-palm.glb",
+      "glbWebPath": "/models/foliage/tree-coastal-palm.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/foliage/tree-coastal-palm.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/tree-coastal-palm_34.png"
+      ],
+      "triangleCount": 912,
+      "vertexCount": 609,
+      "fileSizeBytes": 223460,
+      "fileSizeHuman": "218.2 KB",
+      "dimensionsMeters": {
+        "width": 6.85,
+        "height": 14.633,
+        "length": 6.936
+      },
+      "boundsMin": {
+        "x": -3.4251,
+        "y": 0,
+        "z": -3.4678
+      },
+      "boundsMax": {
+        "x": 3.4251,
+        "y": 14.6328,
+        "z": 3.4678
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Bark_Palm_Mat",
+        "Foliage_Alpha_Palm_Mat"
+      ],
+      "childNodes": [
+        "Trunk_Bark",
+        "Canopy_Foliage"
+      ],
+      "anchors": {
+        "extra": {}
+      },
+      "notes": "Curved 16-seg ringed coastal palm with 16 arched V-folded feathered fronds."
+    },
+    {
+      "id": 13,
+      "name": "tree-desert-saguaro",
+      "category": "foliage",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/foliage/tree-desert-saguaro.glb",
+      "glbWebPath": "/models/foliage/tree-desert-saguaro.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/foliage/tree-desert-saguaro.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/tree-desert-saguaro_34.png"
+      ],
+      "triangleCount": 1584,
+      "vertexCount": 1934,
+      "fileSizeBytes": 12692,
+      "fileSizeHuman": "12.4 KB",
+      "dimensionsMeters": {
+        "width": 2.866,
+        "height": 6.651,
+        "length": 1.744
+      },
+      "boundsMin": {
+        "x": -1.4329,
+        "y": 0,
+        "z": -0.872
+      },
+      "boundsMax": {
+        "x": 1.4329,
+        "y": 6.6508,
+        "z": 0.872
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Cactus_Skin_Mat"
+      ],
+      "childNodes": [
+        "Cactus_Body"
+      ],
+      "anchors": {
+        "extra": {}
+      },
+      "notes": "18-rib pleated Saguaro cactus with 3 smooth elbow-curved arms (Cactus_Body)."
+    },
+    {
+      "id": 14,
+      "name": "tree-urban-maple",
+      "category": "foliage",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/foliage/tree-urban-maple.glb",
+      "glbWebPath": "/models/foliage/tree-urban-maple.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/foliage/tree-urban-maple.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/tree-urban-maple_34.png"
+      ],
+      "triangleCount": 2100,
+      "vertexCount": 2179,
+      "fileSizeBytes": 229820,
+      "fileSizeHuman": "224.4 KB",
+      "dimensionsMeters": {
+        "width": 8.56,
+        "height": 9.576,
+        "length": 8.717
+      },
+      "boundsMin": {
+        "x": -4.2798,
+        "y": 0,
+        "z": -4.3585
+      },
+      "boundsMax": {
+        "x": 4.2798,
+        "y": 9.5757,
+        "z": 4.3585
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Bark_Oak_Mat",
+        "Concrete_Weathered_Mat",
+        "Foliage_Alpha_Maple_Mat",
+        "Trim_Dark_Mat"
+      ],
+      "childNodes": [
+        "Trunk_Bark",
+        "Canopy_Foliage",
+        "Tree_Grate_Base"
+      ],
+      "anchors": {
+        "extra": {}
+      },
+      "notes": "Urban boulevard maple seated in concrete planter with slotted cast-iron Tree_Grate_Base."
+    },
+    {
+      "id": 15,
+      "name": "flora-desert-juniper",
+      "category": "foliage",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/foliage/flora-desert-juniper.glb",
+      "glbWebPath": "/models/foliage/flora-desert-juniper.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/foliage/flora-desert-juniper.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/flora-desert-juniper_34.png"
+      ],
+      "triangleCount": 1310,
+      "vertexCount": 1310,
+      "fileSizeBytes": 212096,
+      "fileSizeHuman": "207.1 KB",
+      "dimensionsMeters": {
+        "width": 4.723,
+        "height": 3.632,
+        "length": 4.568
+      },
+      "boundsMin": {
+        "x": -2.3614,
+        "y": 0,
+        "z": -2.2838
+      },
+      "boundsMax": {
+        "x": 2.3614,
+        "y": 3.6325,
+        "z": 2.2838
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Bark_Oak_Mat",
+        "Foliage_Alpha_Juniper_Mat"
+      ],
+      "childNodes": [
+        "Trunk_Bark",
+        "Canopy_Foliage"
+      ],
+      "anchors": {
+        "extra": {}
+      },
+      "notes": "Multi-stemmed gnarled desert juniper shrub with sparse dusty sage-olive sprays."
+    },
+    {
+      "id": 16,
+      "name": "flora-coastal-shrub",
+      "category": "foliage",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/foliage/flora-coastal-shrub.glb",
+      "glbWebPath": "/models/foliage/flora-coastal-shrub.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/foliage/flora-coastal-shrub.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/flora-coastal-shrub_34.png"
+      ],
+      "triangleCount": 2072,
+      "vertexCount": 2191,
+      "fileSizeBytes": 83316,
+      "fileSizeHuman": "81.4 KB",
+      "dimensionsMeters": {
+        "width": 3.451,
+        "height": 2.321,
+        "length": 3.457
+      },
+      "boundsMin": {
+        "x": -1.7256,
+        "y": 0,
+        "z": -1.7285
+      },
+      "boundsMax": {
+        "x": 1.7256,
+        "y": 2.3205,
+        "z": 1.7285
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Foliage_Alpha_CoastalShrub_Mat",
+        "Timber_Creosote_Mat"
+      ],
+      "childNodes": [
+        "Trunk_Bark",
+        "Canopy_Foliage"
+      ],
+      "anchors": {
+        "extra": {}
+      },
+      "notes": "Layered wild coastal brush mound with arching woody stems and golden-olive twig cards."
+    },
+    {
+      "id": 17,
+      "name": "rock-granite-boulder-a",
+      "category": "geology",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/geology/rock-granite-boulder-a.glb",
+      "glbWebPath": "/models/geology/rock-granite-boulder-a.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/geology/rock-granite-boulder-a.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/rock-granite-boulder-a_34.png"
+      ],
+      "triangleCount": 5120,
+      "vertexCount": 2740,
+      "fileSizeBytes": 118308,
+      "fileSizeHuman": "115.5 KB",
+      "dimensionsMeters": {
+        "width": 3.172,
+        "height": 2.006,
+        "length": 2.722
+      },
+      "boundsMin": {
+        "x": -1.5858,
+        "y": -0.6018,
+        "z": -1.3609
+      },
+      "boundsMax": {
+        "x": 1.5858,
+        "y": 1.4041,
+        "z": 1.3609
+      },
+      "originGroundOffset": 0.6018,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Rock_Granite_Mat"
+      ],
+      "childNodes": [
+        "Rock_Mesh"
+      ],
+      "anchors": {
+        "extra": {
+          "embedOffset": 0.6018
+        }
+      },
+      "notes": "Angular alpine granite boulder with fractured faces; origin 30% above base."
+    },
+    {
+      "id": 18,
+      "name": "rock-granite-boulder-b",
+      "category": "geology",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/geology/rock-granite-boulder-b.glb",
+      "glbWebPath": "/models/geology/rock-granite-boulder-b.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/geology/rock-granite-boulder-b.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/rock-granite-boulder-b_34.png"
+      ],
+      "triangleCount": 5120,
+      "vertexCount": 3046,
+      "fileSizeBytes": 121120,
+      "fileSizeHuman": "118.3 KB",
+      "dimensionsMeters": {
+        "width": 5.372,
+        "height": 2.176,
+        "length": 3.602
+      },
+      "boundsMin": {
+        "x": -2.6859,
+        "y": -0.6528,
+        "z": -1.801
+      },
+      "boundsMax": {
+        "x": 2.6859,
+        "y": 1.5231,
+        "z": 1.801
+      },
+      "originGroundOffset": 0.6528,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Rock_Granite_Mat"
+      ],
+      "childNodes": [
+        "Rock_Mesh"
+      ],
+      "anchors": {
+        "extra": {
+          "embedOffset": 0.6528
+        }
+      },
+      "notes": "Wide flat-topped road-cut granite outcrop; origin 30% above base."
+    },
+    {
+      "id": 19,
+      "name": "rock-red-sandstone-mesa",
+      "category": "geology",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/geology/rock-red-sandstone-mesa.glb",
+      "glbWebPath": "/models/geology/rock-red-sandstone-mesa.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/geology/rock-red-sandstone-mesa.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/rock-red-sandstone-mesa_34.png"
+      ],
+      "triangleCount": 5120,
+      "vertexCount": 3000,
+      "fileSizeBytes": 54352,
+      "fileSizeHuman": "53.1 KB",
+      "dimensionsMeters": {
+        "width": 15.744,
+        "height": 6.574,
+        "length": 11.106
+      },
+      "boundsMin": {
+        "x": -7.872,
+        "y": -1.9723,
+        "z": -5.553
+      },
+      "boundsMax": {
+        "x": 7.872,
+        "y": 4.602,
+        "z": 5.553
+      },
+      "originGroundOffset": 1.9723,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Rock_Sandstone_Mat"
+      ],
+      "childNodes": [
+        "Rock_Mesh"
+      ],
+      "anchors": {
+        "extra": {
+          "embedOffset": 1.9723
+        }
+      },
+      "notes": "Stratified Navajo red sandstone bluff mesa with flat shelves; origin 30% above base."
+    },
+    {
+      "id": 20,
+      "name": "rock-coastal-sea-stack",
+      "category": "geology",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/geology/rock-coastal-sea-stack.glb",
+      "glbWebPath": "/models/geology/rock-coastal-sea-stack.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/geology/rock-coastal-sea-stack.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/rock-coastal-sea-stack_34.png"
+      ],
+      "triangleCount": 5120,
+      "vertexCount": 2790,
+      "fileSizeBytes": 51180,
+      "fileSizeHuman": "50.0 KB",
+      "dimensionsMeters": {
+        "width": 9.7,
+        "height": 12.848,
+        "length": 8.585
+      },
+      "boundsMin": {
+        "x": -4.8502,
+        "y": -3.8543,
+        "z": -4.2925
+      },
+      "boundsMax": {
+        "x": 4.8502,
+        "y": 8.9935,
+        "z": 4.2925
+      },
+      "originGroundOffset": 3.8543,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Rock_Basalt_Dry_Mat",
+        "Rock_Basalt_Wet_Mat"
+      ],
+      "childNodes": [
+        "Rock_Mesh"
+      ],
+      "anchors": {
+        "extra": {
+          "embedOffset": 3.8543
+        }
+      },
+      "notes": "Ocean-eroded coastal sea stack with lower wave-cut notch & glossy wet tidal band."
+    },
+    {
+      "id": 21,
+      "name": "lamp-cobra-highway",
+      "category": "props",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/props/lamp-cobra-highway.glb",
+      "glbWebPath": "/models/props/lamp-cobra-highway.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/props/lamp-cobra-highway.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/lamp-cobra-highway_34.png"
+      ],
+      "triangleCount": 1348,
+      "vertexCount": 1024,
+      "fileSizeBytes": 38188,
+      "fileSizeHuman": "37.3 KB",
+      "dimensionsMeters": {
+        "width": 3.702,
+        "height": 10.167,
+        "length": 0.677
+      },
+      "boundsMin": {
+        "x": -0.3383,
+        "y": 0,
+        "z": -0.3383
+      },
+      "boundsMax": {
+        "x": 3.3641,
+        "y": 10.1667,
+        "z": 0.3383
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Concrete_Weathered_Mat",
+        "Headlight_Emitter_Mat",
+        "Steel_Galvanized_Mat",
+        "Trim_Dark_Mat"
+      ],
+      "childNodes": [
+        "Lamp_Structure",
+        "Lamp_Lens"
+      ],
+      "anchors": {
+        "extra": {
+          "bulbPos": [
+            3.06,
+            9.86,
+            0
+          ]
+        }
+      },
+      "notes": "10.2m cobra-head highway streetlight; Lamp_Lens emissive & bulbPos anchor."
+    },
+    {
+      "id": 22,
+      "name": "lamp-median-twin-led",
+      "category": "props",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/props/lamp-median-twin-led.glb",
+      "glbWebPath": "/models/props/lamp-median-twin-led.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/props/lamp-median-twin-led.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/lamp-median-twin-led_34.png"
+      ],
+      "triangleCount": 1012,
+      "vertexCount": 752,
+      "fileSizeBytes": 35560,
+      "fileSizeHuman": "34.7 KB",
+      "dimensionsMeters": {
+        "width": 6.324,
+        "height": 10.794,
+        "length": 0.72
+      },
+      "boundsMin": {
+        "x": -3.162,
+        "y": 0,
+        "z": -0.36
+      },
+      "boundsMax": {
+        "x": 3.162,
+        "y": 10.7942,
+        "z": 0.36
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Concrete_Weathered_Mat",
+        "Headlight_Emitter_Mat",
+        "Steel_Galvanized_Mat",
+        "Trim_Dark_Mat"
+      ],
+      "childNodes": [
+        "Lamp_Structure",
+        "Lamp_Lens_L",
+        "Lamp_Lens_R"
+      ],
+      "anchors": {
+        "extra": {
+          "bulbPosL": [
+            -2.8,
+            10.62,
+            0
+          ],
+          "bulbPosR": [
+            2.8,
+            10.62,
+            0
+          ]
+        }
+      },
+      "notes": "11m Metropolis twin-arm median LED streetlight with truss gussets."
+    },
+    {
+      "id": 23,
+      "name": "prop-utility-pole",
+      "category": "props",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/props/prop-utility-pole.glb",
+      "glbWebPath": "/models/props/prop-utility-pole.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/props/prop-utility-pole.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/prop-utility-pole_34.png"
+      ],
+      "triangleCount": 3324,
+      "vertexCount": 2560,
+      "fileSizeBytes": 92456,
+      "fileSizeHuman": "90.3 KB",
+      "dimensionsMeters": {
+        "width": 2.75,
+        "height": 9.5,
+        "length": 0.818
+      },
+      "boundsMin": {
+        "x": -1.375,
+        "y": 0,
+        "z": -0.4091
+      },
+      "boundsMax": {
+        "x": 1.375,
+        "y": 9.5,
+        "z": 0.4091
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Ceramic_Insulator_Mat",
+        "Steel_Galvanized_Mat",
+        "Timber_Creosote_Mat"
+      ],
+      "childNodes": [
+        "Utility_Pole"
+      ],
+      "anchors": {
+        "extra": {
+          "wireAnchors": [
+            [
+              -1.18,
+              9.14,
+              -0.3501
+            ],
+            [
+              0,
+              9.14,
+              -0.3501
+            ],
+            [
+              1.18,
+              9.14,
+              -0.3501
+            ],
+            [
+              -1.18,
+              8.44,
+              -0.3501
+            ],
+            [
+              0,
+              8.44,
+              -0.3501
+            ],
+            [
+              1.18,
+              8.44,
+              -0.3501
+            ]
+          ]
+        }
+      },
+      "notes": "9.5m creosote timber utility pole with transformer drum, 6 insulators & wireAnchors."
+    },
+    {
+      "id": 24,
+      "name": "prop-guardrail-segment",
+      "category": "props",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/props/prop-guardrail-segment.glb",
+      "glbWebPath": "/models/props/prop-guardrail-segment.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/props/prop-guardrail-segment.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/prop-guardrail-segment_34.png"
+      ],
+      "triangleCount": 876,
+      "vertexCount": 864,
+      "fileSizeBytes": 65424,
+      "fileSizeHuman": "63.9 KB",
+      "dimensionsMeters": {
+        "width": 4,
+        "height": 0.805,
+        "length": 0.302
+      },
+      "boundsMin": {
+        "x": -2,
+        "y": 0,
+        "z": -0.1508
+      },
+      "boundsMax": {
+        "x": 2,
+        "y": 0.805,
+        "z": 0.1508
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Retro_White_Mat",
+        "Steel_Galvanized_Mat",
+        "Timber_Creosote_Mat"
+      ],
+      "childNodes": [
+        "Guardrail_WBeam"
+      ],
+      "anchors": {
+        "extra": {
+          "tileAxis": "X",
+          "tileLengthM": 4
+        }
+      },
+      "notes": "4.0m tileable W-beam guardrail with I-beam posts, offset blocks & reflective tabs."
+    },
+    {
+      "id": 25,
+      "name": "prop-jersey-barrier",
+      "category": "props",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/props/prop-jersey-barrier.glb",
+      "glbWebPath": "/models/props/prop-jersey-barrier.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/props/prop-jersey-barrier.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/prop-jersey-barrier_34.png"
+      ],
+      "triangleCount": 276,
+      "vertexCount": 240,
+      "fileSizeBytes": 20432,
+      "fileSizeHuman": "20.0 KB",
+      "dimensionsMeters": {
+        "width": 3.98,
+        "height": 0.95,
+        "length": 0.62
+      },
+      "boundsMin": {
+        "x": -1.99,
+        "y": 0,
+        "z": -0.31
+      },
+      "boundsMax": {
+        "x": 1.99,
+        "y": 0.95,
+        "z": 0.31
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Blinker_Amber_Mat",
+        "Concrete_Weathered_Mat"
+      ],
+      "childNodes": [
+        "Jersey_Barrier"
+      ],
+      "anchors": {
+        "extra": {
+          "tileAxis": "X",
+          "tileLengthM": 4
+        }
+      },
+      "notes": "4.0m concrete Jersey barrier with expansion seam & top reflector stud."
+    },
+    {
+      "id": 26,
+      "name": "prop-overhead-sign-gantry",
+      "category": "props",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/props/prop-overhead-sign-gantry.glb",
+      "glbWebPath": "/models/props/prop-overhead-sign-gantry.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/props/prop-overhead-sign-gantry.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/prop-overhead-sign-gantry_34.png"
+      ],
+      "triangleCount": 7340,
+      "vertexCount": 5216,
+      "fileSizeBytes": 85624,
+      "fileSizeHuman": "83.6 KB",
+      "dimensionsMeters": {
+        "width": 18.15,
+        "height": 7.65,
+        "length": 1.515
+      },
+      "boundsMin": {
+        "x": -9.075,
+        "y": 0,
+        "z": -0.7575
+      },
+      "boundsMax": {
+        "x": 9.075,
+        "y": 7.65,
+        "z": 0.7575
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Concrete_Weathered_Mat",
+        "Highway_Sign_Green_Mat",
+        "Steel_Galvanized_Mat",
+        "Trim_Dark_Mat"
+      ],
+      "childNodes": [
+        "Gantry_Structure",
+        "Sign_Panel_L",
+        "Sign_Panel_R"
+      ],
+      "anchors": {
+        "extra": {
+          "spanM": 17.2
+        }
+      },
+      "notes": "17.2m 4-lane tubular steel overhead sign gantry with planar 0..1 UV Sign_Panel_L & Sign_Panel_R."
+    },
+    {
+      "id": 27,
+      "name": "prop-traffic-cone",
+      "category": "props",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/props/prop-traffic-cone.glb",
+      "glbWebPath": "/models/props/prop-traffic-cone.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/props/prop-traffic-cone.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/prop-traffic-cone_34.png"
+      ],
+      "triangleCount": 820,
+      "vertexCount": 624,
+      "fileSizeBytes": 30796,
+      "fileSizeHuman": "30.1 KB",
+      "dimensionsMeters": {
+        "width": 0.388,
+        "height": 0.75,
+        "length": 0.388
+      },
+      "boundsMin": {
+        "x": -0.194,
+        "y": 0,
+        "z": -0.194
+      },
+      "boundsMax": {
+        "x": 0.194,
+        "y": 0.75,
+        "z": 0.194
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": false,
+      "materials": [
+        "Retro_White_Mat",
+        "Safety_Orange_PVC_Mat",
+        "Trim_Dark_Mat"
+      ],
+      "childNodes": [
+        "Traffic_Cone",
+        "Reflective_Bands"
+      ],
+      "anchors": {
+        "extra": {}
+      },
+      "notes": "0.75m safety-orange PVC traffic cone with weighted base & dual retro-reflective collars."
+    },
+    {
+      "id": 28,
+      "name": "prop-chevron-sign",
+      "category": "props",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/props/prop-chevron-sign.glb",
+      "glbWebPath": "/models/props/prop-chevron-sign.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/props/prop-chevron-sign.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/prop-chevron-sign_34.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/prop-chevron-sign_rear.png"
+      ],
+      "triangleCount": 462,
+      "vertexCount": 388,
+      "fileSizeBytes": 44552,
+      "fileSizeHuman": "43.5 KB",
+      "dimensionsMeters": {
+        "width": 0.75,
+        "height": 2.25,
+        "length": 0.277
+      },
+      "boundsMin": {
+        "x": -0.375,
+        "y": 0,
+        "z": -0.1384
+      },
+      "boundsMax": {
+        "x": 0.375,
+        "y": 2.25,
+        "z": 0.1384
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Chevron_Warning_Mat",
+        "Concrete_Weathered_Mat",
+        "Steel_Galvanized_Mat"
+      ],
+      "childNodes": [
+        "Sign_Post",
+        "Chevron_Face"
+      ],
+      "anchors": {
+        "extra": {}
+      },
+      "notes": "2.25m galvanized post with yellow/black reflective curve-warning chevron panel."
+    },
+    {
+      "id": 29,
+      "name": "landmark-retro-gas-station",
+      "category": "landmarks",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/landmarks/landmark-retro-gas-station.glb",
+      "glbWebPath": "/models/landmarks/landmark-retro-gas-station.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/landmarks/landmark-retro-gas-station.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/landmark-retro-gas-station_34.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/landmark-retro-gas-station_side.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/landmark-retro-gas-station_rear.png"
+      ],
+      "triangleCount": 3232,
+      "vertexCount": 3672,
+      "fileSizeBytes": 58444,
+      "fileSizeHuman": "57.1 KB",
+      "dimensionsMeters": {
+        "width": 24.95,
+        "height": 6.95,
+        "length": 16
+      },
+      "boundsMin": {
+        "x": -12.475,
+        "y": 0,
+        "z": -8
+      },
+      "boundsMax": {
+        "x": 12.475,
+        "y": 6.95,
+        "z": 8
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Canopy_Light_Mat",
+        "Chrome_Mat",
+        "Concrete_Weathered_Mat",
+        "Crane_Industrial_Red_Mat",
+        "Glass_Tinted_Mat",
+        "Neon_Cyan_Mat",
+        "Neon_Magenta_Mat",
+        "Paint_Body_Mat",
+        "Safety_Yellow_Mat",
+        "Trim_Dark_Mat"
+      ],
+      "childNodes": [
+        "GasStation_Structure",
+        "Diner_Glass",
+        "Canopy_Lights",
+        "Sign_Neon_Accent"
+      ],
+      "anchors": {
+        "extra": {}
+      },
+      "notes": "1980s retro gas station & neon diner with 4 fuel pumps, Canopy_Lights & Sign_Neon_Accent."
+    },
+    {
+      "id": 30,
+      "name": "landmark-tunnel-portal",
+      "category": "landmarks",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/landmarks/landmark-tunnel-portal.glb",
+      "glbWebPath": "/models/landmarks/landmark-tunnel-portal.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/landmarks/landmark-tunnel-portal.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/landmark-tunnel-portal_34.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/landmark-tunnel-portal_rear.png"
+      ],
+      "triangleCount": 1064,
+      "vertexCount": 1152,
+      "fileSizeBytes": 31872,
+      "fileSizeHuman": "31.1 KB",
+      "dimensionsMeters": {
+        "width": 21.122,
+        "height": 9.95,
+        "length": 14.44
+      },
+      "boundsMin": {
+        "x": -10.5611,
+        "y": 0,
+        "z": -7.22
+      },
+      "boundsMax": {
+        "x": 10.5611,
+        "y": 9.95,
+        "z": 7.22
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Blinker_Amber_Mat",
+        "Concrete_Weathered_Mat",
+        "Paint_Body_Mat",
+        "Safety_Orange_PVC_Mat",
+        "Safety_Yellow_Mat",
+        "Trim_Dark_Mat"
+      ],
+      "childNodes": [
+        "Tunnel_Portal",
+        "Signal_L",
+        "Signal_R",
+        "Emergency_Exits"
+      ],
+      "anchors": {
+        "extra": {
+          "tileLengthM": 14
+        }
+      },
+      "notes": "20.5m concrete mountain tunnel portal with Signal_L/R, drainage curbs & wainscot interior."
+    },
+    {
+      "id": 31,
+      "name": "prop-tunnel-fan",
+      "category": "landmarks",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/landmarks/prop-tunnel-fan.glb",
+      "glbWebPath": "/models/landmarks/prop-tunnel-fan.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/landmarks/prop-tunnel-fan.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/prop-tunnel-fan_34.png"
+      ],
+      "triangleCount": 3544,
+      "vertexCount": 2736,
+      "fileSizeBytes": 34500,
+      "fileSizeHuman": "33.7 KB",
+      "dimensionsMeters": {
+        "width": 1.598,
+        "height": 1.598,
+        "length": 2.4
+      },
+      "boundsMin": {
+        "x": -0.7989,
+        "y": 0,
+        "z": -1.2
+      },
+      "boundsMax": {
+        "x": 0.7989,
+        "y": 1.5978,
+        "z": 1.2
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Alloy_Rim_Mat",
+        "Steel_Galvanized_Mat",
+        "Trim_Dark_Mat"
+      ],
+      "childNodes": [
+        "Tunnel_Fan_Shroud",
+        "Fan_Blades"
+      ],
+      "anchors": {
+        "extra": {
+          "fanPivot": [
+            -0.0011,
+            0.7978,
+            -0.22
+          ]
+        }
+      },
+      "notes": "Jet ventilation tunnel turbine with axle-centered 7-blade Fan_Blades rotor."
+    },
+    {
+      "id": 32,
+      "name": "landmark-scenic-overlook",
+      "category": "landmarks",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/landmarks/landmark-scenic-overlook.glb",
+      "glbWebPath": "/models/landmarks/landmark-scenic-overlook.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/landmarks/landmark-scenic-overlook.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/landmark-scenic-overlook_34.png",
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/landmark-scenic-overlook_rear.png"
+      ],
+      "triangleCount": 1484,
+      "vertexCount": 1464,
+      "fileSizeBytes": 99928,
+      "fileSizeHuman": "97.6 KB",
+      "dimensionsMeters": {
+        "width": 12.2,
+        "height": 4.058,
+        "length": 8.04
+      },
+      "boundsMin": {
+        "x": -6.1,
+        "y": 0,
+        "z": -4.02
+      },
+      "boundsMax": {
+        "x": 6.1,
+        "y": 4.0576,
+        "z": 4.02
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Chrome_Mat",
+        "Concrete_Weathered_Mat",
+        "Stone_Parapet_Mat",
+        "Timber_Creosote_Mat",
+        "Trim_Dark_Mat"
+      ],
+      "childNodes": [
+        "Scenic_Overlook"
+      ],
+      "anchors": {
+        "extra": {}
+      },
+      "notes": "12m roadside scenic overlook pavilion with stone parapet, picnic tables & viewing binoculars."
+    },
+    {
+      "id": 33,
+      "name": "landmark-bridge-pylon",
+      "category": "landmarks",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/landmarks/landmark-bridge-pylon.glb",
+      "glbWebPath": "/models/landmarks/landmark-bridge-pylon.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/landmarks/landmark-bridge-pylon.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/landmark-bridge-pylon_34.png"
+      ],
+      "triangleCount": 924,
+      "vertexCount": 1008,
+      "fileSizeBytes": 30656,
+      "fileSizeHuman": "29.9 KB",
+      "dimensionsMeters": {
+        "width": 22,
+        "height": 38.475,
+        "length": 6.5
+      },
+      "boundsMin": {
+        "x": -11,
+        "y": 0,
+        "z": -3.25
+      },
+      "boundsMax": {
+        "x": 11,
+        "y": 38.475,
+        "z": 3.25
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Aviation_Beacon_Mat",
+        "Concrete_Weathered_Mat",
+        "Steel_Galvanized_Mat"
+      ],
+      "childNodes": [
+        "Bridge_Pylon",
+        "Aviation_Beacon"
+      ],
+      "anchors": {
+        "extra": {
+          "cableAnchors": [
+            [
+              -4.8,
+              28,
+              1.2
+            ],
+            [
+              -4.8,
+              28,
+              -1.2
+            ],
+            [
+              4.8,
+              28,
+              1.2
+            ],
+            [
+              4.8,
+              28,
+              -1.2
+            ],
+            [
+              -4.8,
+              30.5,
+              1.2
+            ],
+            [
+              -4.8,
+              30.5,
+              -1.2
+            ],
+            [
+              4.8,
+              30.5,
+              1.2
+            ],
+            [
+              4.8,
+              30.5,
+              -1.2
+            ],
+            [
+              -4.8,
+              33,
+              1.2
+            ],
+            [
+              -4.8,
+              33,
+              -1.2
+            ],
+            [
+              4.8,
+              33,
+              1.2
+            ],
+            [
+              4.8,
+              33,
+              -1.2
+            ],
+            [
+              -4.8,
+              35.5,
+              1.2
+            ],
+            [
+              -4.8,
+              35.5,
+              -1.2
+            ],
+            [
+              4.8,
+              35.5,
+              1.2
+            ],
+            [
+              4.8,
+              35.5,
+              -1.2
+            ]
+          ]
+        }
+      },
+      "notes": "38m cable-stayed highway bridge pylon tower with Aviation_Beacon & cableAnchors."
+    },
+    {
+      "id": 34,
+      "name": "landmark-water-tank",
+      "category": "landmarks",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/landmarks/landmark-water-tank.glb",
+      "glbWebPath": "/models/landmarks/landmark-water-tank.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/landmarks/landmark-water-tank.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/landmark-water-tank_34.png"
+      ],
+      "triangleCount": 5060,
+      "vertexCount": 3916,
+      "fileSizeBytes": 87108,
+      "fileSizeHuman": "85.1 KB",
+      "dimensionsMeters": {
+        "width": 6.699,
+        "height": 11.425,
+        "length": 6.699
+      },
+      "boundsMin": {
+        "x": -3.3495,
+        "y": 0,
+        "z": -3.3495
+      },
+      "boundsMax": {
+        "x": 3.3495,
+        "y": 11.425,
+        "z": 3.3495
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Concrete_Weathered_Mat",
+        "Rust_Tank_Mat",
+        "Steel_Galvanized_Mat"
+      ],
+      "childNodes": [
+        "Water_Tank"
+      ],
+      "anchors": {
+        "extra": {}
+      },
+      "notes": "11.2m Red-Rock desert elevated corrugated steel water tank with cross-braced tower & catwalk."
+    },
+    {
+      "id": 35,
+      "name": "landmark-sailboat",
+      "category": "landmarks",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/landmarks/landmark-sailboat.glb",
+      "glbWebPath": "/models/landmarks/landmark-sailboat.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/landmarks/landmark-sailboat.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/landmark-sailboat_34.png"
+      ],
+      "triangleCount": 1142,
+      "vertexCount": 1016,
+      "fileSizeBytes": 66656,
+      "fileSizeHuman": "65.1 KB",
+      "dimensionsMeters": {
+        "width": 3.356,
+        "height": 14.498,
+        "length": 10.45
+      },
+      "boundsMin": {
+        "x": -1.6779,
+        "y": 0,
+        "z": -5.225
+      },
+      "boundsMax": {
+        "x": 1.6779,
+        "y": 14.4984,
+        "z": 5.225
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Alloy_Rim_Mat",
+        "Hull_Fiberglass_Mat",
+        "Sail_Dacron_Mat",
+        "Timber_Creosote_Mat"
+      ],
+      "childNodes": [
+        "Sailboat_Hull",
+        "Sails_Fabric"
+      ],
+      "anchors": {
+        "extra": {}
+      },
+      "notes": "Pacific coastal cruising sailboat grounded at waterline Z=0 with cambered Dacron sails."
+    },
+    {
+      "id": 36,
+      "name": "landmark-port-crane",
+      "category": "landmarks",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/landmarks/landmark-port-crane.glb",
+      "glbWebPath": "/models/landmarks/landmark-port-crane.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/landmarks/landmark-port-crane.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/landmark-port-crane_34.png"
+      ],
+      "triangleCount": 10568,
+      "vertexCount": 8256,
+      "fileSizeBytes": 92708,
+      "fileSizeHuman": "90.5 KB",
+      "dimensionsMeters": {
+        "width": 15.8,
+        "height": 41.671,
+        "length": 36.097
+      },
+      "boundsMin": {
+        "x": -7.9,
+        "y": 0,
+        "z": -18.0484
+      },
+      "boundsMax": {
+        "x": 7.9,
+        "y": 41.6711,
+        "z": 18.0484
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Aviation_Beacon_Mat",
+        "Crane_Industrial_Red_Mat",
+        "Crane_Slate_Mat",
+        "Steel_Galvanized_Mat",
+        "Trim_Dark_Mat"
+      ],
+      "childNodes": [
+        "Port_Crane",
+        "Aviation_Beacon"
+      ],
+      "anchors": {
+        "extra": {}
+      },
+      "notes": "42m harbor ship-to-shore gantry crane with lattice boom, spreader & apex Aviation_Beacon."
+    },
+    {
+      "id": 37,
+      "name": "garage-wheel-5spoke",
+      "category": "garage",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/garage/garage-wheel-5spoke.glb",
+      "glbWebPath": "/models/garage/garage-wheel-5spoke.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/garage/garage-wheel-5spoke.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/garage-wheel-5spoke_34.png"
+      ],
+      "triangleCount": 1532,
+      "vertexCount": 1396,
+      "fileSizeBytes": 53388,
+      "fileSizeHuman": "52.1 KB",
+      "dimensionsMeters": {
+        "width": 0.263,
+        "height": 0.663,
+        "length": 0.663
+      },
+      "boundsMin": {
+        "x": -0.1313,
+        "y": -0.3313,
+        "z": -0.3313
+      },
+      "boundsMax": {
+        "x": 0.1313,
+        "y": 0.3313,
+        "z": 0.3313
+      },
+      "originGroundOffset": 0.33,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Alloy_Rim_Mat",
+        "Chrome_Mat",
+        "Tire_Rubber_Mat"
+      ],
+      "childNodes": [
+        "Wheel_Custom"
+      ],
+      "anchors": {
+        "wheelRadius": 0.33,
+        "extra": {
+          "axleCenter": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "notes": "Deep-dish forged concave 5-spoke racing wheel (0.66m diameter, axle-centered)."
+    },
+    {
+      "id": 38,
+      "name": "garage-wheel-turbofan",
+      "category": "garage",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/garage/garage-wheel-turbofan.glb",
+      "glbWebPath": "/models/garage/garage-wheel-turbofan.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/garage/garage-wheel-turbofan.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/garage-wheel-turbofan_34.png"
+      ],
+      "triangleCount": 1712,
+      "vertexCount": 1756,
+      "fileSizeBytes": 55484,
+      "fileSizeHuman": "54.2 KB",
+      "dimensionsMeters": {
+        "width": 0.266,
+        "height": 0.663,
+        "length": 0.663
+      },
+      "boundsMin": {
+        "x": -0.1346,
+        "y": -0.3313,
+        "z": -0.3313
+      },
+      "boundsMax": {
+        "x": 0.1313,
+        "y": 0.3313,
+        "z": 0.3313
+      },
+      "originGroundOffset": 0.33,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Alloy_Rim_Mat",
+        "Chrome_Mat",
+        "Tire_Rubber_Mat"
+      ],
+      "childNodes": [
+        "Wheel_Custom"
+      ],
+      "anchors": {
+        "wheelRadius": 0.33,
+        "extra": {
+          "axleCenter": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "notes": "1980s Group-B/IMSA aero turbofan wheel with 20 turbine vanes (axle-centered)."
+    },
+    {
+      "id": 39,
+      "name": "garage-wheel-mesh",
+      "category": "garage",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/garage/garage-wheel-mesh.glb",
+      "glbWebPath": "/models/garage/garage-wheel-mesh.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/garage/garage-wheel-mesh.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/garage-wheel-mesh_34.png"
+      ],
+      "triangleCount": 2064,
+      "vertexCount": 2380,
+      "fileSizeBytes": 57876,
+      "fileSizeHuman": "56.5 KB",
+      "dimensionsMeters": {
+        "width": 0.263,
+        "height": 0.663,
+        "length": 0.663
+      },
+      "boundsMin": {
+        "x": -0.1313,
+        "y": -0.3313,
+        "z": -0.3313
+      },
+      "boundsMax": {
+        "x": 0.1313,
+        "y": 0.3313,
+        "z": 0.3313
+      },
+      "originGroundOffset": 0.33,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Alloy_Gold_Mat",
+        "Chrome_Mat",
+        "Tire_Rubber_Mat"
+      ],
+      "childNodes": [
+        "Wheel_Custom"
+      ],
+      "anchors": {
+        "wheelRadius": 0.33,
+        "extra": {
+          "axleCenter": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "notes": "Gold-center 16-spoke cross-lace mesh wheel with 3-piece barrel bolts."
+    },
+    {
+      "id": 40,
+      "name": "garage-wing-gt3",
+      "category": "garage",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/garage/garage-wing-gt3.glb",
+      "glbWebPath": "/models/garage/garage-wing-gt3.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/garage/garage-wing-gt3.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/garage-wing-gt3_34.png"
+      ],
+      "triangleCount": 1096,
+      "vertexCount": 896,
+      "fileSizeBytes": 48668,
+      "fileSizeHuman": "47.5 KB",
+      "dimensionsMeters": {
+        "width": 1.824,
+        "height": 0.48,
+        "length": 0.39
+      },
+      "boundsMin": {
+        "x": -0.912,
+        "y": 0,
+        "z": -0.195
+      },
+      "boundsMax": {
+        "x": 0.912,
+        "y": 0.48,
+        "z": 0.195
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": true,
+      "materials": [
+        "Alloy_Rim_Mat",
+        "Carbon_Aero_Mat"
+      ],
+      "childNodes": [
+        "Garage_Wing_GT3"
+      ],
+      "anchors": {
+        "extra": {}
+      },
+      "notes": "1.78m woven carbon-fiber swan-neck GT3 rear wing with aluminum uprights."
+    },
+    {
+      "id": 41,
+      "name": "garage-wing-ducktail",
+      "category": "garage",
+      "status": "verified",
+      "integrated": true,
+      "glbAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/public/models/garage/garage-wing-ducktail.glb",
+      "glbWebPath": "/models/garage/garage-wing-ducktail.glb",
+      "blendAbsolutePath": "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_sources/garage/garage-wing-ducktail.blend",
+      "previewPaths": [
+        "C:/Users/itsag/.gemini/antigravity/scratch/apex-infinite/blender_scripts/previews/garage-wing-ducktail_34.png"
+      ],
+      "triangleCount": 1132,
+      "vertexCount": 756,
+      "fileSizeBytes": 34036,
+      "fileSizeHuman": "33.2 KB",
+      "dimensionsMeters": {
+        "width": 1.62,
+        "height": 0.218,
+        "length": 0.393
+      },
+      "boundsMin": {
+        "x": -0.81,
+        "y": 0,
+        "z": -0.1967
+      },
+      "boundsMax": {
+        "x": 0.81,
+        "y": 0.2182,
+        "z": 0.1967
+      },
+      "originGroundOffset": 0,
+      "forwardAxis": "-Z",
+      "dracoCompressed": false,
+      "materials": [
+        "Paint_Body_Mat"
+      ],
+      "childNodes": [
+        "Garage_Wing_Ducktail"
+      ],
+      "anchors": {
+        "extra": {}
+      },
+      "notes": "1.62m 1980s integrated retro ducktail decklid lip spoiler."
+    }
+  ]
+}

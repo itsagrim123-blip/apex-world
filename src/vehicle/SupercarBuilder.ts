@@ -36,6 +36,7 @@ export interface SupercarCustomizationHandles {
   glassMat: THREE.MeshPhysicalMaterial;
   caliperMat: THREE.MeshStandardMaterial;
   wheelRigs: SupercarWheelRigHandle[];
+  getCustomModelGroup: () => THREE.Group | null;
 }
 
 export interface SupercarVisuals {
@@ -1480,6 +1481,15 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
   });
 
   let customModelGroup: THREE.Group | null = null;
+  let customPaintMats: THREE.MeshStandardMaterial[] = [];
+  let customCaliperMats: THREE.MeshStandardMaterial[] = [];
+  let customGlassMats: THREE.MeshStandardMaterial[] = [];
+  let customHeadlightMats: THREE.MeshStandardMaterial[] = [];
+  let customTaillightMats: THREE.MeshStandardMaterial[] = [];
+  let customBlinkerMatsL: THREE.MeshStandardMaterial[] = [];
+  let customBlinkerMatsR: THREE.MeshStandardMaterial[] = [];
+  let customActiveSpoiler: THREE.Object3D | null = null;
+  let customFlameGroup: THREE.Group | null = null;
   let lastPaintKey = '';
   let dashTimer = 0;
 
@@ -1558,6 +1568,21 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
       paintMat.iridescenceThicknessRange = [180, 520];
     }
     paintMat.needsUpdate = true;
+
+    for (const cm of customPaintMats) {
+      cm.color.set(colorHex);
+      cm.metalness = paintMat.metalness;
+      cm.roughness = paintMat.roughness;
+      if ((cm as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
+        const pm = cm as THREE.MeshPhysicalMaterial;
+        pm.clearcoat = paintMat.clearcoat;
+        pm.clearcoatRoughness = paintMat.clearcoatRoughness;
+        pm.iridescence = paintMat.iridescence;
+        pm.iridescenceIOR = paintMat.iridescenceIOR;
+        pm.iridescenceThicknessRange = paintMat.iridescenceThicknessRange;
+      }
+      cm.needsUpdate = true;
+    }
   };
 
   RendererOptimizer.mergeStaticGroup(proceduralBodyGroup, (geo) => disposables.geos.push(geo));
@@ -1594,17 +1619,63 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
       glassMat,
       caliperMat,
       wheelRigs,
+      getCustomModelGroup: () => customModelGroup,
     },
     setCustomModel: (model: THREE.Group | null) => {
       if (customModelGroup) {
         chassisGroup.remove(customModelGroup);
         customModelGroup = null;
       }
+      if (customFlameGroup) {
+        chassisGroup.remove(customFlameGroup);
+        customFlameGroup = null;
+      }
+      customPaintMats = [];
+      customCaliperMats = [];
+      customGlassMats = [];
+      customHeadlightMats = [];
+      customTaillightMats = [];
+      customBlinkerMatsL = [];
+      customBlinkerMatsR = [];
+      customActiveSpoiler = null;
+      lastPaintKey = '';
+
       if (model) {
         proceduralBodyGroup.visible = false;
         customModelGroup = model;
         chassisGroup.add(model);
         for (const wr of wheelRigs) wr.steerGroup.visible = false;
+
+        model.traverse((obj) => {
+          if (obj.name === 'Active_Spoiler') {
+            customActiveSpoiler = obj;
+          }
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          const nLower = mesh.name.toLowerCase();
+          for (const m of mats) {
+            if (!m) continue;
+            const std = m as THREE.MeshStandardMaterial;
+            if (/paint_player|paint_body/i.test(m.name) || /paint_body/i.test(mesh.name)) {
+              if (!customPaintMats.includes(std)) customPaintMats.push(std);
+            } else if (/brake_caliper/i.test(m.name) || /caliper/i.test(mesh.name)) {
+              if (!customCaliperMats.includes(std)) customCaliperMats.push(std);
+            } else if (/glass_tinted/i.test(m.name) || /glass_windows/i.test(mesh.name)) {
+              std.transparent = true;
+              if (!customGlassMats.includes(std)) customGlassMats.push(std);
+            } else if (/headlight_emitter/i.test(m.name) || /headlight_emitter/i.test(mesh.name)) {
+              if (!customHeadlightMats.includes(std)) customHeadlightMats.push(std);
+            } else if (/taillight_emitter|brake_thirdlight/i.test(m.name) || /taillight_emitter|brake_thirdlight/i.test(mesh.name)) {
+              if (!customTaillightMats.includes(std)) customTaillightMats.push(std);
+            } else if (/blinker/i.test(m.name) || /blinker/i.test(nLower)) {
+              const cloned = std.clone();
+              mesh.material = cloned;
+              if (/fl|rl/i.test(nLower)) customBlinkerMatsL.push(cloned);
+              else customBlinkerMatsR.push(cloned);
+            }
+          }
+        });
       } else {
         proceduralBodyGroup.visible = true;
         for (const wr of wheelRigs) wr.steerGroup.visible = true;
@@ -1642,6 +1713,18 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
 
       // Active rear wing tilt
       wingPivot.rotation.x = -activeWingAngleRad;
+      if (customActiveSpoiler) {
+        customActiveSpoiler.rotation.x = -activeWingAngleRad;
+      }
+
+      // Sync custom GLB caliper & glass colors with ModularKitSystem handles
+      for (const cm of customCaliperMats) {
+        cm.color.copy(caliperMat.color);
+      }
+      for (const gm of customGlassMats) {
+        gm.opacity = glassMat.opacity;
+        gm.color.copy(glassMat.color);
+      }
 
       // Steering wheel rotation inside cockpit
       steeringPivot.rotation.z = -steering * 2.1;
@@ -1678,6 +1761,10 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
       const isBraking = brake > 0.05;
       const tailVal = isBraking ? 8.2 : headlightsOn ? 1.85 : 0.24;
       tailMat.color.setRGB(tailVal, isBraking ? 0.14 : 0.018, isBraking ? 0.1 : 0.018);
+      for (const tm of customTaillightMats) {
+        tm.emissive.setRGB(1.0, 0.04, 0.04);
+        tm.emissiveIntensity = isBraking ? 12.0 : headlightsOn ? 3.8 : 0.6;
+      }
       const podVal = isBraking ? 10.8 : headlightsOn ? 1.6 : 0.18;
       brakeMat.color.setRGB(podVal, isBraking ? 0.18 : 0.015, isBraking ? 0.1 : 0.015);
       brakeBounceLight.intensity = isBraking ? 2.4 : headlightsOn ? 0.35 : 0;
@@ -1699,6 +1786,15 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
         leftSegMats[seg].color.setRGB(lLit ? 3.8 : 0.14, lLit ? 1.5 : 0.06, 0.0);
         rightSegMats[seg].color.setRGB(rLit ? 3.8 : 0.14, rLit ? 1.5 : 0.06, 0.0);
       }
+      const blinkOn = (time * 3.0) % 1 < 0.5;
+      for (const bmL of customBlinkerMatsL) {
+        bmL.emissive.setRGB(1.0, 0.42, 0.0);
+        bmL.emissiveIntensity = leftSig && blinkOn ? 6.0 : 0.0;
+      }
+      for (const bmR of customBlinkerMatsR) {
+        bmR.emissive.setRGB(1.0, 0.42, 0.0);
+        bmR.emissiveIntensity = rightSig && blinkOn ? 6.0 : 0.0;
+      }
 
       // Headlight DRL blades, internal projectors, SpotLights & Volumetric Cones
       const drlIntensity = headlightsOn ? 3.4 : 1.95;
@@ -1706,6 +1802,10 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
 
       const projIntensity = headlightsOn ? 4.8 : 0.28;
       projectorMat.color.setRGB(projIntensity * 0.88, projIntensity * 0.95, projIntensity * 1.08);
+      for (const hm of customHeadlightMats) {
+        hm.emissive.setRGB(0.95, 0.96, 1.0);
+        hm.emissiveIntensity = headlightsOn ? 10.0 : 2.2;
+      }
 
       const tunnelBoost = inTunnel ? 0.85 : 0.0;
       const effNight = Math.max(nightFactor, tunnelBoost);

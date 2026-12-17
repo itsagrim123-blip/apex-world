@@ -7,6 +7,8 @@ import {
   type TerrainSample,
   type WorldRoadSample,
 } from '../WorldQuery';
+import { COASTAL_OCEAN_Y } from '../WorldQuery';
+import type { BlenderAssetRegistry } from '../../engine/assets/BlenderAssetRegistry';
 import { WorldEnvironmentState } from '../WorldEnvironmentState';
 import { mergeGeometryParts, type GeometryPart } from '../road/GeomUtils';
 import { OriginSync } from '../road/OriginSync';
@@ -133,6 +135,7 @@ export class LandmarksSystem {
   };
   private readonly tmpUp = new THREE.Vector3(0, 1, 0);
   private readonly tmpMat4 = new THREE.Matrix4();
+  private blenderRegistry: BlenderAssetRegistry | null = null;
 
   constructor() {
     this.container.name = 'landmarksSystem';
@@ -252,6 +255,25 @@ export class LandmarksSystem {
       }
     }
 
+    // 3b. Stream Coastal Sailboats anchored offshore along Pacific Coastal Cliffs
+    if (this.blenderRegistry) {
+      const boatStep = 420;
+      const firstBoat = Math.max(0, Math.floor(minU / boatStep));
+      const lastBoat = Math.floor(maxU / boatStep);
+      for (let bs = firstBoat; bs <= lastBoat; bs++) {
+        const bu = bs * boatStep + 180;
+        if (bu < minU || bu > maxU) continue;
+        const bKey = `sailboat_${bs}`;
+        if (!this.landmarks.has(bKey)) {
+          const sb = this.tryBuildCoastalSailboat(bKey, bu, bs);
+          if (sb) {
+            this.landmarks.set(bKey, sb);
+            this.container.add(sb.group);
+          }
+        }
+      }
+    }
+
     // 4. Animate night-reactive emissive glow & red aviation warning strobe beacons
     const glowScale = THREE.MathUtils.lerp(0.65, 1.85, night);
     this.emissiveMat.color.setScalar(glowScale);
@@ -360,18 +382,18 @@ export class LandmarksSystem {
     opaqueParts.push({
       geo: new THREE.BoxGeometry(apronW, 4.8, apronL),
       matrix: basis.clone().multiply(m4Pos(padCenterD, padLocalY - 2.35, 0)),
-      color: 0x2c3038,
+      color: 0x626870,
     });
     // Tapered deceleration & acceleration entry/exit wedges
     opaqueParts.push({
       geo: new THREE.BoxGeometry(11.0, 4.2, 22.0),
       matrix: basis.clone().multiply(m4Pos(edgeD + sSign * 5.2, padLocalY - 2.08, 34.0, 0, sSign * -0.22, 0)),
-      color: 0x2a2e36,
+      color: 0x5c626a,
     });
     opaqueParts.push({
       geo: new THREE.BoxGeometry(11.0, 4.2, 22.0),
       matrix: basis.clone().multiply(m4Pos(edgeD + sSign * 5.2, padLocalY - 2.08, -34.0, 0, sSign * 0.22, 0)),
-      color: 0x2a2e36,
+      color: 0x5c626a,
     });
 
     // Concrete curb perimeter island
@@ -380,6 +402,47 @@ export class LandmarksSystem {
       matrix: basis.clone().multiply(m4Pos(padCenterD + sSign * (apronW * 0.5 - 0.35), padLocalY + 0.12, 0)),
       color: 0x9aa0a8,
     });
+
+    const blenderStation = this.blenderRegistry?.cloneTemplate('landmark-retro-gas-station');
+    if (blenderStation) {
+      const holder = new THREE.Group();
+      const stationBasis = basis.clone().multiply(
+        m4Pos(padCenterD, padLocalY, 0, 0, sSign > 0 ? Math.PI * 0.5 : -Math.PI * 0.5, 0)
+      );
+      holder.applyMatrix4(stationBasis);
+      holder.add(blenderStation.group);
+      group.add(holder);
+
+      const flagD = edgeD + sSign * 3.0;
+      const flagZ = -21.0;
+      const flagLocalPos = new THREE.Vector3(flagD, padLocalY + 8.4, flagZ).applyMatrix4(basis);
+      flagAnchors.push({
+        id: `${key}_flag`,
+        absPos: flagLocalPos.add(anchorAbs),
+        heightM: 1.4,
+        tintHex: 0xef4444,
+      });
+
+      const opaqueGeo = mergeGeometryParts(opaqueParts);
+      for (const p of opaqueParts) p.geo.dispose();
+      const opaqueMesh = new THREE.Mesh(opaqueGeo, this.opaqueMat);
+      opaqueMesh.castShadow = true;
+      opaqueMesh.receiveShadow = true;
+      group.add(opaqueMesh);
+      geometries.push(opaqueGeo);
+
+      return {
+        key,
+        uStart: centerU - 45,
+        uEnd: centerU + 45,
+        anchorAbs,
+        group,
+        geometries,
+        beaconMeshes: [],
+        flagAnchors,
+        drawCallCount: 5,
+      };
+    }
 
     // 2. Illuminated Gas Station Canopy & Vintage Fuel Pumps
     const canopyD = edgeD + sSign * 7.8;
@@ -637,6 +700,46 @@ export class LandmarksSystem {
       color: 0x9c9487,
     });
 
+    const blenderOverlook = this.blenderRegistry?.cloneTemplate('landmark-scenic-overlook');
+    if (blenderOverlook) {
+      const holder = new THREE.Group();
+      const ovBasis = basis.clone().multiply(
+        m4Pos(turnoutD + side * 0.4, roadEdgeY, 0, 0, -Math.PI * 0.5, 0)
+      );
+      holder.applyMatrix4(ovBasis);
+      holder.add(blenderOverlook.group);
+      group.add(holder);
+
+      const flagZ = 14.5;
+      const flagLocal = new THREE.Vector3(turnoutD + side * 2.5, roadEdgeY + 8.6, flagZ).applyMatrix4(basis);
+      flagAnchors.push({
+        id: `${key}_flag`,
+        absPos: flagLocal.add(anchorAbs),
+        heightM: 1.5,
+        tintHex: 0x1d4ed8,
+      });
+
+      const opaqueGeo = mergeGeometryParts(opaqueParts);
+      for (const p of opaqueParts) p.geo.dispose();
+      const opaqueMesh = new THREE.Mesh(opaqueGeo, this.opaqueMat);
+      opaqueMesh.castShadow = true;
+      opaqueMesh.receiveShadow = true;
+      group.add(opaqueMesh);
+      geometries.push(opaqueGeo);
+
+      return {
+        key,
+        uStart: centerU - 36,
+        uEnd: centerU + 36,
+        anchorAbs,
+        group,
+        geometries,
+        beaconMeshes: [],
+        flagAnchors,
+        drawCallCount: 2,
+      };
+    }
+
     // 3. Heavy-Timber Picnic Shelter Pavilion & Tables
     const pavD = turnoutD + side * 0.9;
     const pavZ = -6.0;
@@ -801,6 +904,7 @@ export class LandmarksSystem {
 
     // 1. Twin Monumental Steel H-Frame Bridge Towers
     const towerSaddles: Array<{ left: THREE.Vector3; right: THREE.Vector3 }> = [];
+    const hasBlenderPylon = Boolean(this.blenderRegistry?.getEntry('landmark-bridge-pylon'));
 
     for (const tSp of [sp1, sp2]) {
       const bMat = this.makeRoadBasisMatrix(tSp, anchorAbs);
@@ -808,43 +912,58 @@ export class LandmarksSystem {
       const totalH = towerHeight - towerBaseBelow;
       const midY = (towerHeight + towerBaseBelow) * 0.5;
 
-      for (const s of [-1, 1] as const) {
-        parts.push({
-          geo: new THREE.BoxGeometry(1.45, totalH, 1.85),
-          matrix: bMat.clone().multiply(m4Pos(s * colD, midY, 0)),
-          color: 0x475569,
+      const pylonClone = hasBlenderPylon ? this.blenderRegistry?.cloneTemplate('landmark-bridge-pylon') : null;
+      if (pylonClone) {
+        const holder = new THREE.Group();
+        const pylonMat = bMat.clone().multiply(m4Pos(0, -1.8, 0, 0, 0, 0, 1.08, 1.0, 1.0));
+        holder.applyMatrix4(pylonMat);
+        holder.add(pylonClone.group);
+        group.add(holder);
+        pylonClone.group.traverse((obj) => {
+          const m = obj as THREE.Mesh;
+          if (m.isMesh && /Aviation_Beacon/i.test(m.name)) {
+            beaconMeshes.push(m);
+          }
         });
-        // Stepped steel cap saddle
-        parts.push({
-          geo: new THREE.BoxGeometry(1.9, 1.4, 2.2),
-          matrix: bMat.clone().multiply(m4Pos(s * colD, towerHeight + 0.5, 0)),
-          color: 0x64748b,
-        });
+      } else {
+        for (const s of [-1, 1] as const) {
+          parts.push({
+            geo: new THREE.BoxGeometry(1.45, totalH, 1.85),
+            matrix: bMat.clone().multiply(m4Pos(s * colD, midY, 0)),
+            color: 0x475569,
+          });
+          // Stepped steel cap saddle
+          parts.push({
+            geo: new THREE.BoxGeometry(1.9, 1.4, 2.2),
+            matrix: bMat.clone().multiply(m4Pos(s * colD, towerHeight + 0.5, 0)),
+            color: 0x64748b,
+          });
 
-        // Red aviation beacon atop each tower leg (batched into single mesh)
-        const bLocal = new THREE.Vector3(s * colD, towerHeight + 1.55, 0).applyMatrix4(bMat);
-        beaconParts.push({
-          geo: this.beaconGeo.clone(),
-          matrix: m4Pos(bLocal.x, bLocal.y, bLocal.z),
-        });
-      }
+          // Red aviation beacon atop each tower leg (batched into single mesh)
+          const bLocal = new THREE.Vector3(s * colD, towerHeight + 1.55, 0).applyMatrix4(bMat);
+          beaconParts.push({
+            geo: this.beaconGeo.clone(),
+            matrix: m4Pos(bLocal.x, bLocal.y, bLocal.z),
+          });
+        }
 
-      // Tower upper & mid portal crossbeams + X-bracing
-      const portalW = colD * 2 - 0.5;
-      for (const cy of [12.5, 22.0, 31.0]) {
-        parts.push({
-          geo: new THREE.BoxGeometry(portalW, 1.65, 1.35),
-          matrix: bMat.clone().multiply(m4Pos(0, cy, 0)),
-          color: 0x526071,
-        });
-      }
-      // X-brace struts in upper portal bay
-      for (const tilt of [-0.62, 0.62]) {
-        parts.push({
-          geo: new THREE.BoxGeometry(0.45, 14.5, 0.45),
-          matrix: bMat.clone().multiply(m4Pos(0, 26.5, 0, 0, 0, tilt)),
-          color: 0x64748b,
-        });
+        // Tower upper & mid portal crossbeams + X-bracing
+        const portalW = colD * 2 - 0.5;
+        for (const cy of [12.5, 22.0, 31.0]) {
+          parts.push({
+            geo: new THREE.BoxGeometry(portalW, 1.65, 1.35),
+            matrix: bMat.clone().multiply(m4Pos(0, cy, 0)),
+            color: 0x526071,
+          });
+        }
+        // X-brace struts in upper portal bay
+        for (const tilt of [-0.62, 0.62]) {
+          parts.push({
+            geo: new THREE.BoxGeometry(0.45, 14.5, 0.45),
+            matrix: bMat.clone().multiply(m4Pos(0, 26.5, 0, 0, 0, tilt)),
+            color: 0x64748b,
+          });
+        }
       }
 
       const saddleL = new THREE.Vector3(-colD, towerHeight, 0).applyMatrix4(bMat);
@@ -967,6 +1086,56 @@ export class LandmarksSystem {
       flagAnchors,
       drawCallCount: 1 + extraDraw,
     };
+  }
+
+  private tryBuildCoastalSailboat(
+    key: string,
+    centerU: number,
+    slotIdx: number
+  ): ActiveLandmark | null {
+    if (!this.blenderRegistry) return null;
+    const sp = getRoadSampleAtZ(-centerU);
+    if (sp.isTunnel) return null;
+    const biome = getBiomeBlend(sp.absZ, this.tmpBiome);
+    if (biome.coastal < 0.45) return null;
+
+    const offshore = 72 + ((slotIdx * 37) % 58);
+    const absX = sp.pos.x + sp.right.x * offshore;
+    const absZ = sp.pos.z + sp.right.z * offshore;
+    const terr = getTerrainHeight(absX, absZ, this.tmpTerrain);
+    if (terr.height > COASTAL_OCEAN_Y + 0.35) return null;
+
+    const boatClone = this.blenderRegistry.cloneTemplate('landmark-sailboat');
+    if (!boatClone) return null;
+
+    const anchorAbs = new THREE.Vector3(absX, COASTAL_OCEAN_Y, absZ);
+    const group = new THREE.Group();
+    group.name = key;
+    group.position.copy(anchorAbs).sub(this.originSync.worldOffset);
+
+    const yaw = (slotIdx * 1.17) % (Math.PI * 2);
+    const roll = Math.sin(slotIdx * 2.3) * 0.06;
+    boatClone.group.rotation.set(0, yaw, roll);
+    boatClone.group.scale.setScalar(1.2);
+    group.add(boatClone.group);
+
+    return {
+      key,
+      uStart: centerU - 24,
+      uEnd: centerU + 24,
+      anchorAbs,
+      group,
+      geometries: [],
+      beaconMeshes: [],
+      flagAnchors: [],
+      drawCallCount: 2,
+    };
+  }
+
+  public upgradeWithBlenderAssets(registry: BlenderAssetRegistry): void {
+    this.blenderRegistry = registry;
+    // Rebuild active landmarks so existing ones swap to Blender geometry immediately
+    this.reset();
   }
 
   public dispose(): void {

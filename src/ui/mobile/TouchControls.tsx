@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Crosshair, Flame, RotateCcw } from 'lucide-react';
-import type { ControlInputs } from '../../physics/InputManager';
+import type { ControlInputs } from '../../physics/CannonPhysicsContract';
 import type { GyroController, GyroPermissionState } from './GyroController';
 
 export type SteerMode = 'buttons' | 'slider' | 'gyro';

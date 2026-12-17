@@ -11,6 +11,7 @@ import {
   type WorldRoadSample,
 } from '../WorldQuery';
 import type { TerrainTextureSet } from '../terrain/TerrainTextures';
+import type { BlenderAssetRegistry } from '../../engine/assets/BlenderAssetRegistry';
 
 const BAND_LENGTH_M = 160;
 const AHEAD_M = 560;
@@ -23,6 +24,7 @@ type GeologyArchetypeId =
   | 'granite_coastal'
   | 'alpine_talus'
   | 'river_cobble'
+  | 'coastal_sea_stack'
   | 'mossy_log';
 
 const ARCHETYPE_IDS: readonly GeologyArchetypeId[] = [
@@ -30,6 +32,7 @@ const ARCHETYPE_IDS: readonly GeologyArchetypeId[] = [
   'granite_coastal',
   'alpine_talus',
   'river_cobble',
+  'coastal_sea_stack',
   'mossy_log',
 ];
 
@@ -354,6 +357,7 @@ export class GeologySystem {
       granite_coastal: createBoulderGeometry('coastal', 223),
       alpine_talus: createBoulderGeometry('alpine', 337),
       river_cobble: createBoulderGeometry('river', 449),
+      coastal_sea_stack: createBoulderGeometry('coastal', 557),
       mossy_log: createFallenMossyLogGeometry(),
     };
 
@@ -389,6 +393,14 @@ export class GeologySystem {
         roughnessMap: textures.cliff.roughness,
         roughness: 0.58,
         metalness: 0.06,
+      }),
+      coastal_sea_stack: new THREE.MeshStandardMaterial({
+        map: textures.cliff.albedo,
+        normalMap: textures.cliff.normal,
+        normalScale: new THREE.Vector2(1.5, 1.5),
+        roughnessMap: textures.cliff.roughness,
+        roughness: 0.82,
+        metalness: 0.05,
       }),
       mossy_log: new THREE.MeshStandardMaterial({
         map: textures.gravel.albedo,
@@ -443,6 +455,7 @@ export class GeologySystem {
       granite_coastal: 0,
       alpine_talus: 0,
       river_cobble: 0,
+      coastal_sea_stack: 0,
       mossy_log: 0,
     };
 
@@ -563,10 +576,32 @@ export class GeologySystem {
         archetype = 'river_cobble';
       } else if (w.desert > 0.42) {
         archetype = 'sandstone_slab';
+      } else if (isCoastalBeach && r4 < 0.24 && outDist > 12.0) {
+        archetype = 'coastal_sea_stack';
       } else if (isCoastalBeach || w.coastal > 0.48) {
         archetype = 'granite_coastal';
       } else {
         archetype = 'alpine_talus';
+      }
+
+      if (archetype === 'coastal_sea_stack') {
+        const stackScale = 0.72 + r5 * 0.55;
+        records.push({
+          archetype,
+          absX,
+          y: ts.height - 0.65 * stackScale,
+          absZ,
+          rx: (r2 - 0.5) * 0.06,
+          ry: r3 * Math.PI * 2,
+          rz: (r4 - 0.5) * 0.06,
+          sx: stackScale,
+          sy: stackScale,
+          sz: stackScale,
+          tintR: 0.9 + r4 * 0.14,
+          tintG: 0.9 + r1 * 0.14,
+          tintB: 0.92 + r2 * 0.12,
+        });
+        continue;
       }
 
       // Broad angular outcrops (low profile, heavily grounded into terrain)
@@ -648,12 +683,61 @@ export class GeologySystem {
     };
   }
 
+  public upgradeWithBlenderAssets(registry: BlenderAssetRegistry): void {
+    const normalizeRock = (geo: THREE.BufferGeometry, targetDiam: number | null) => {
+      geo.computeBoundingBox();
+      const bb = geo.boundingBox;
+      if (!bb) return;
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      bb.getSize(size);
+      bb.getCenter(center);
+      if (targetDiam !== null) {
+        const maxAxis = Math.max(size.x, size.y, size.z, 0.001);
+        const s = targetDiam / maxAxis;
+        geo.translate(-center.x, -center.y, -center.z);
+        geo.scale(s, s, s);
+      }
+      geo.computeBoundingBox();
+      geo.computeBoundingSphere();
+    };
+
+    const mapping: Array<{ id: GeologyArchetypeId; asset: string; targetDiam: number | null }> = [
+      { id: 'alpine_talus', asset: 'rock-granite-boulder-a', targetDiam: 2.0 },
+      { id: 'river_cobble', asset: 'rock-granite-boulder-a', targetDiam: 1.8 },
+      { id: 'granite_coastal', asset: 'rock-granite-boulder-b', targetDiam: 2.1 },
+      { id: 'sandstone_slab', asset: 'rock-red-sandstone-mesa', targetDiam: 2.4 },
+      { id: 'coastal_sea_stack', asset: 'rock-coastal-sea-stack', targetDiam: null },
+    ];
+
+    for (const item of mapping) {
+      const merged = registry.extractMultiMaterialMerged(item.asset);
+      if (!merged) continue;
+      normalizeRock(merged.geometry, item.targetDiam);
+      const im = this.meshes[item.id];
+      const oldGeo = this.geometries[item.id];
+      this.geometries[item.id] = merged.geometry;
+      im.geometry = merged.geometry;
+      im.material =
+        merged.materials.length === 1 ? merged.materials[0] : merged.materials;
+      oldGeo.dispose();
+    }
+  }
+
   public dispose(): void {
     this.reset();
     this.container.removeFromParent();
     for (const id of ARCHETYPE_IDS) {
       this.geometries[id].dispose();
-      this.materials[id].dispose();
+      const m = this.meshes[id].material;
+      if (Array.isArray(m)) {
+        for (const mat of m) mat.dispose();
+      } else {
+        m.dispose();
+      }
+      if (this.materials[id] !== m) {
+        this.materials[id].dispose();
+      }
       this.meshes[id].dispose();
     }
   }

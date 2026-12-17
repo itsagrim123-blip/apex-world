@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { GraphicsPreset } from '../../types/sim';
+import { BlenderAssetRegistry } from '../../engine/assets/BlenderAssetRegistry';
 import { WorldEnvironmentState } from '../WorldEnvironmentState';
 import {
   COASTAL_OCEAN_Y,
@@ -10,7 +11,12 @@ import {
   type TerrainSample,
   type WorldRoadSample,
 } from '../WorldQuery';
-import { createTreeLibrary, type TreeLibrarySet, type TreeSpeciesId } from './TreeLibrary';
+import {
+  applyTreeWindMaterialShader,
+  createTreeLibrary,
+  type TreeLibrarySet,
+  type TreeSpeciesId,
+} from './TreeLibrary';
 
 const BAND_LENGTH_M = 160;
 const AHEAD_M = 640;
@@ -26,6 +32,7 @@ const SPECIES_IDS: readonly TreeSpeciesId[] = [
   'desert_saguaro',
   'desert_juniper',
   'urban_maple',
+  'coastal_shrub',
 ];
 
 interface PlacedTreeRecord {
@@ -389,8 +396,10 @@ export class TreeSystem {
           species = 'fan_palm';
         } else if (outDist < 26 && r4 < 0.52) {
           species = 'fan_palm';
-        } else if (r4 < 0.82) {
+        } else if (r4 < 0.72) {
           species = 'coastal_cypress';
+        } else if (r4 < 0.88) {
+          species = 'coastal_shrub';
         } else {
           species = 'valley_oak';
         }
@@ -485,6 +494,93 @@ export class TreeSystem {
       drawCalls: dc,
       cachedBands: this.bands.size,
     };
+  }
+
+  public upgradeWithBlenderAssets(registry: BlenderAssetRegistry): void {
+    const map: Record<TreeSpeciesId, string> = {
+      alpine_fir: 'tree-alpine-pine',
+      coastal_cypress: 'tree-coastal-cypress',
+      valley_oak: 'tree-valley-oak',
+      fan_palm: 'tree-coastal-palm',
+      desert_saguaro: 'tree-desert-saguaro',
+      urban_maple: 'tree-urban-maple',
+      desert_juniper: 'flora-desert-juniper',
+      coastal_shrub: 'flora-coastal-shrub',
+    };
+
+    const addWindAttributes = (geo: THREE.BufferGeometry, heightM: number, isCanopy: boolean) => {
+      const pos = geo.getAttribute('position');
+      if (!pos) return;
+      const mask = new Float32Array(pos.count);
+      const phase = new Float32Array(pos.count);
+      const invH = 1 / Math.max(0.5, heightM);
+      for (let i = 0; i < pos.count; i++) {
+        const y = pos.getY(i);
+        const t = THREE.MathUtils.clamp(y * invH, 0, 1);
+        mask[i] = isCanopy ? 0.35 + 0.65 * t : t * t * 0.65;
+        phase[i] = ((pos.getX(i) * 1.7 + pos.getZ(i) * 2.3) % 1 + 1) % 1;
+      }
+      geo.setAttribute('aCanopyMask', new THREE.BufferAttribute(mask, 1));
+      geo.setAttribute('aLeafPhase', new THREE.BufferAttribute(phase, 1));
+    };
+
+    for (const species of SPECIES_IDS) {
+      const assetName = map[species];
+      const pool = this.pools.get(species);
+      const entry = registry.getEntry(assetName);
+      if (!pool || !entry) continue;
+
+      const h = entry.dimensionsMeters.height || 8.0;
+      const sway = species === 'fan_palm' ? 0.45 : species === 'desert_saguaro' ? 0.04 : 0.28;
+      const flutter = species === 'fan_palm' ? 0.22 : 0.14;
+
+      if (species === 'urban_maple') {
+        const trunkMulti = registry.extractMultiMaterialMerged(assetName, /Canopy_Foliage/i);
+        if (trunkMulti) {
+          addWindAttributes(trunkMulti.geometry, h, false);
+          for (const m of trunkMulti.materials) {
+            if ((m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+              applyTreeWindMaterialShader(m as THREE.MeshStandardMaterial, sway, 0.0, false);
+            }
+          }
+          pool.trunkMesh.geometry.dispose();
+          pool.trunkMesh.geometry = trunkMulti.geometry;
+          pool.trunkMesh.material = trunkMulti.materials;
+        }
+      } else {
+        const trunkPart = registry.extractPart(assetName, /^(Trunk_Bark|Cactus_Body)$/i);
+        if (trunkPart) {
+          addWindAttributes(trunkPart.geometry, h, false);
+          if ((trunkPart.material as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+            applyTreeWindMaterialShader(trunkPart.material as THREE.MeshStandardMaterial, sway, 0.0, false);
+          }
+          pool.trunkMesh.geometry.dispose();
+          pool.trunkMesh.geometry = trunkPart.geometry;
+          pool.trunkMesh.material = trunkPart.material;
+        }
+      }
+
+      if (pool.canopyMesh) {
+        const canopyPart = registry.extractPart(assetName, /^Canopy_Foliage$/i);
+        if (canopyPart) {
+          addWindAttributes(canopyPart.geometry, h, true);
+          const mat = canopyPart.material as THREE.MeshStandardMaterial;
+          if (mat.isMeshStandardMaterial) {
+            // Keep alphaTest low so downsampled mipmaps of thin pine needles / palm fronds stay lush at distance
+            mat.alphaTest = 0.08;
+            mat.transparent = false;
+            mat.side = THREE.DoubleSide;
+            mat.color.multiplyScalar(1.35);
+            applyTreeWindMaterialShader(mat, sway, flutter, true);
+          }
+          pool.canopyMesh.geometry.dispose();
+          pool.canopyMesh.geometry = canopyPart.geometry;
+          pool.canopyMesh.material = canopyPart.material;
+        }
+      }
+    }
+
+    this.lastBandRangeKey = '';
   }
 
   public dispose(): void {

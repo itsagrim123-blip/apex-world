@@ -55,6 +55,11 @@ interface LampPlacement {
   poolScaleZ: number;
 }
 
+const MAX_GUARDRAIL_SEGS = 2800;
+const MAX_JERSEY_BARRIERS = 1600;
+const MAX_CHEVRONS = 256;
+const MAX_TUNNEL_PORTALS = 16;
+
 interface SignPlacement extends PlacementRecord {
   uvRect: UVRect;
   emissiveBoost: number;
@@ -107,6 +112,10 @@ interface PropsChunkData {
   billboards: BillboardPlacement[];
   harborCranes: PlacementRecord[];
   biomeStructs: BiomeStructPlacement[];
+  guardrailSegs: PlacementRecord[];
+  jerseyBarriers: PlacementRecord[];
+  chevrons: PlacementRecord[];
+  tunnelPortals: PlacementRecord[];
 }
 
 function createEmptyRoadSample(): WorldRoadSample {
@@ -181,6 +190,21 @@ export class RoadsidePropsSystem {
   private readonly desertTankInst: THREE.InstancedMesh;
   private readonly desertRockInst: THREE.InstancedMesh;
   private readonly snowshedInst: THREE.InstancedMesh;
+  private readonly guardrailInst: THREE.InstancedMesh;
+  private readonly jerseyBarrierInst: THREE.InstancedMesh;
+  private readonly chevronInst: THREE.InstancedMesh;
+  private readonly tunnelPortalInst: THREE.InstancedMesh;
+  private readonly signGantryPanelLInst: THREE.InstancedMesh;
+  private readonly signGantryPanelRInst: THREE.InstancedMesh;
+
+  private useBlenderGuardrails = false;
+  private useBlenderJerseyBarriers = false;
+  private useBlenderChevrons = false;
+  private useBlenderPortals = false;
+  private useBlenderGantries = false;
+  private useBlenderUtilityPoles = false;
+  private useBlenderLamps = false;
+  private readonly extraDisposables: Array<{ dispose(): void }> = [];
 
   // Extra per-instance attributes for halos, pools, signs, billboards
   private readonly haloColorAttr: THREE.InstancedBufferAttribute;
@@ -546,6 +570,15 @@ varying float vSignEmit;`
     this.desertTankInst = makeInst(this.geoLib.desertTankGeo, this.vertexColorMat, MAX_BIOME_STRUCTS, true, true);
     this.desertRockInst = makeInst(this.geoLib.desertRockMarkerGeo, this.vertexColorMat, MAX_BIOME_STRUCTS, true, true);
     this.snowshedInst = makeInst(this.geoLib.snowshedSectionGeo, this.vertexColorMat, MAX_BIOME_STRUCTS, true, true);
+
+    const placeholderUnitGeo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+    this.extraDisposables.push(placeholderUnitGeo);
+    this.guardrailInst = makeInst(placeholderUnitGeo, this.vertexColorMat, MAX_GUARDRAIL_SEGS, true, true);
+    this.jerseyBarrierInst = makeInst(placeholderUnitGeo, this.concreteMat, MAX_JERSEY_BARRIERS, true, true);
+    this.chevronInst = makeInst(placeholderUnitGeo, this.vertexColorMat, MAX_CHEVRONS, true, false);
+    this.tunnelPortalInst = makeInst(placeholderUnitGeo, this.concreteMat, MAX_TUNNEL_PORTALS, true, true);
+    this.signGantryPanelLInst = makeInst(placeholderUnitGeo, this.vertexColorMat, MAX_SIGN_GANTRIES, false, false);
+    this.signGantryPanelRInst = makeInst(placeholderUnitGeo, this.vertexColorMat, MAX_SIGN_GANTRIES, false, false);
   }
 
   public onOriginShift(shift: THREE.Vector3): void {
@@ -743,6 +776,10 @@ varying float vSignEmit;`
     let tankC = 0;
     let rockC = 0;
     let snowC = 0;
+    let guardC = 0;
+    let jerseyC = 0;
+    let chevC = 0;
+    let portalC = 0;
 
     this.activeLamps = [];
     this.activeFans = [];
@@ -828,7 +865,14 @@ varying float vSignEmit;`
         if (postC < MAX_SIGN_POSTS) writeMat(this.signPostInst, postC++, sp);
       }
       for (const sg of chunk.signGantries) {
-        if (gantryC < MAX_SIGN_GANTRIES) writeMat(this.signGantryInst, gantryC++, sg);
+        if (gantryC < MAX_SIGN_GANTRIES) {
+          const gi = gantryC++;
+          writeMat(this.signGantryInst, gi, sg);
+          if (this.useBlenderGantries) {
+            writeMat(this.signGantryPanelLInst, gi, sg);
+            writeMat(this.signGantryPanelRInst, gi, sg);
+          }
+        }
       }
       for (const fan of chunk.tunnelFans) {
         if (fanC >= MAX_TUNNEL_FANS) break;
@@ -864,6 +908,18 @@ varying float vSignEmit;`
         } else if (bs.kind === 'snowshed' && snowC < MAX_BIOME_STRUCTS) {
           writeMat(this.snowshedInst, snowC++, bs);
         }
+      }
+      for (const gSeg of chunk.guardrailSegs) {
+        if (guardC < MAX_GUARDRAIL_SEGS) writeMat(this.guardrailInst, guardC++, gSeg);
+      }
+      for (const jb of chunk.jerseyBarriers) {
+        if (jerseyC < MAX_JERSEY_BARRIERS) writeMat(this.jerseyBarrierInst, jerseyC++, jb);
+      }
+      for (const ch of chunk.chevrons) {
+        if (chevC < MAX_CHEVRONS) writeMat(this.chevronInst, chevC++, ch);
+      }
+      for (const tp of chunk.tunnelPortals) {
+        if (portalC < MAX_TUNNEL_PORTALS) writeMat(this.tunnelPortalInst, portalC++, tp);
       }
     }
 
@@ -927,6 +983,12 @@ varying float vSignEmit;`
     finalize(this.desertTankInst, tankC);
     finalize(this.desertRockInst, rockC);
     finalize(this.snowshedInst, snowC);
+    finalize(this.guardrailInst, this.useBlenderGuardrails ? guardC : 0);
+    finalize(this.jerseyBarrierInst, this.useBlenderJerseyBarriers ? jerseyC : 0);
+    finalize(this.chevronInst, this.useBlenderChevrons ? chevC : 0);
+    finalize(this.tunnelPortalInst, this.useBlenderPortals ? portalC : 0);
+    finalize(this.signGantryPanelLInst, this.useBlenderGantries ? gantryC : 0);
+    finalize(this.signGantryPanelRInst, this.useBlenderGantries ? gantryC : 0);
 
     if (lampC > 0) {
       this.haloColorAttr.needsUpdate = true;
@@ -987,17 +1049,25 @@ varying float vSignEmit;`
       billboards: [],
       harborCranes: [],
       biomeStructs: [],
+      guardrailSegs: [],
+      jerseyBarriers: [],
+      chevrons: [],
+      tunnelPortals: [],
     };
 
-    // 1. Guardrails (W-beam + I-beam posts + spacer blocks + rounded end terminals)
-    const guardrailGeo = this.buildChunkGuardrailGeometry(uStart, du, anchorAbs, data.reflectors);
-    if (guardrailGeo) {
-      const mesh = new THREE.Mesh(guardrailGeo, this.vertexColorMat);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      group.add(mesh);
-      geometries.push(guardrailGeo);
-      drawCallCount++;
+    // 1. Guardrails (Blender 4m W-beam InstancedMesh when upgraded, else procedural ribbon)
+    if (this.useBlenderGuardrails) {
+      this.populateBlenderGuardrailSegments(uStart, du, data);
+    } else {
+      const guardrailGeo = this.buildChunkGuardrailGeometry(uStart, du, anchorAbs, data.reflectors);
+      if (guardrailGeo) {
+        const mesh = new THREE.Mesh(guardrailGeo, this.vertexColorMat);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        group.add(mesh);
+        geometries.push(guardrailGeo);
+        drawCallCount++;
+      }
     }
 
     // 2. Concrete Structures (Jersey Barriers, Ribbed Tunnels, Portals, Sound Walls, Stone Retaining Walls)
@@ -1273,8 +1343,12 @@ varying float vSignEmit;`
       const needMedian = Boolean(sp && biome && biome.metropolis > 0.35 && !sp.isTunnel);
       if (needMedian && medStart === -1) medStart = i;
       else if (!needMedian && medStart !== -1) {
-        const g = this.extrudeJerseyBarrier(medStart, i, 0, anchorAbs);
-        if (g) concParts.push({ geo: g });
+        if (this.useBlenderJerseyBarriers) {
+          this.populateBlenderJerseyBarriers(medStart, i, 0, data.jerseyBarriers);
+        } else {
+          const g = this.extrudeJerseyBarrier(medStart, i, 0, anchorAbs);
+          if (g) concParts.push({ geo: g });
+        }
         medStart = -1;
       }
 
@@ -1643,21 +1717,35 @@ varying float vSignEmit;`
       const prevTun = getRoadSampleAtZ(-(u - du)).isTunnel;
       const nextTun = getRoadSampleAtZ(-(u + du)).isTunnel;
       if (!prevTun || !nextTun) {
-        // Heavy concrete portal headwall (left/right flanking piers + lintel above tunnel mouth)
-        for (const side of [-1, 1] as const) {
-          const pierD = side * (rx + 2.8);
-          pVec.set(
-            sp.pos.x + sp.right.x * pierD - anchorAbs.x,
-            sp.pos.y + 4.8 - anchorAbs.y,
-            sp.pos.z + sp.right.z * pierD - anchorAbs.z
-          );
-          m.compose(pVec, q, new THREE.Vector3(0.24, 1.0, 1.0));
-          parts.push({ geo: portalWallGeo.clone(), matrix: m.clone(), color: 0x767c85 });
+        if (this.useBlenderPortals) {
+          const isEntry = !prevTun;
+          const pQ = q.clone();
+          if (!isEntry) {
+            pQ.multiply(new THREE.Quaternion().setFromAxisAngle(this.tmpUp, Math.PI));
+          }
+          const portalAbs = sp.pos.clone().addScaledVector(sp.tangent, isEntry ? 6.0 : -6.0);
+          data.tunnelPortals.push({
+            absPos: portalAbs,
+            quat: pQ,
+            scale: new THREE.Vector3(1, 1, 1),
+          });
+        } else {
+          // Heavy concrete portal headwall (left/right flanking piers + lintel above tunnel mouth)
+          for (const side of [-1, 1] as const) {
+            const pierD = side * (rx + 2.8);
+            pVec.set(
+              sp.pos.x + sp.right.x * pierD - anchorAbs.x,
+              sp.pos.y + 4.8 - anchorAbs.y,
+              sp.pos.z + sp.right.z * pierD - anchorAbs.z
+            );
+            m.compose(pVec, q, new THREE.Vector3(0.24, 1.0, 1.0));
+            parts.push({ geo: portalWallGeo.clone(), matrix: m.clone(), color: 0x767c85 });
+          }
+          // Portal lintel above crown
+          pVec.set(sp.pos.x - anchorAbs.x, sp.pos.y + 8.6 - anchorAbs.y, sp.pos.z - anchorAbs.z);
+          m.compose(pVec, q, new THREE.Vector3(1.0, 0.28, 1.0));
+          parts.push({ geo: portalWallGeo.clone(), matrix: m.clone(), color: 0x7d838c });
         }
-        // Portal lintel above crown
-        pVec.set(sp.pos.x - anchorAbs.x, sp.pos.y + 8.6 - anchorAbs.y, sp.pos.z - anchorAbs.z);
-        m.compose(pVec, q, new THREE.Vector3(1.0, 0.28, 1.0));
-        parts.push({ geo: portalWallGeo.clone(), matrix: m.clone(), color: 0x7d838c });
 
         // Clearance 5.2M Sign mounted right over tunnel portal mouth
         const signAbs = new THREE.Vector3(sp.pos.x, sp.pos.y + 6.9, sp.pos.z).addScaledVector(
@@ -1776,10 +1864,11 @@ varying float vSignEmit;`
 
             // Twin 4500K crisp LED luminaires & ground light pools
             for (const s of [-1, 1] as const) {
-              const armOffset = s * 2.42;
+              const armOffset = s * (this.useBlenderLamps ? 2.8 : 2.42);
+              const bulbH = this.useBlenderLamps ? 10.62 : 9.65;
               const bulbAbs = new THREE.Vector3(
                 sp.pos.x + sp.right.x * armOffset,
-                sp.pos.y + sp.right.y * armOffset + 9.65,
+                sp.pos.y + sp.right.y * armOffset + bulbH,
                 sp.pos.z + sp.right.z * armOffset
               );
               const poolAbs = new THREE.Vector3(
@@ -1830,11 +1919,12 @@ varying float vSignEmit;`
             scale: new THREE.Vector3(1, 1, 1),
           });
 
-          // Luminaire overhang inward by 2.62m from pole
-          const inward = -side * 2.62;
+          // Luminaire overhang inward from pole
+          const inward = -side * (this.useBlenderLamps ? 3.06 : 2.62);
+          const bulbH = this.useBlenderLamps ? 9.86 : 9.22;
           const bulbAbs = new THREE.Vector3(
             pAbsX + sp.right.x * inward,
-            gradeY + 9.22,
+            gradeY + bulbH,
             pAbsZ + sp.right.z * inward
           );
           const poolD = side * (sp.halfAsphaltWidth * 0.55);
@@ -1880,10 +1970,24 @@ varying float vSignEmit;`
         const wQ = new THREE.Quaternion();
         this.makeRoadAlignedQuat(sp.tangent, this.tmpUp, wQ);
 
-        const insY = baseY + 8.95;
-        const ins0 = new THREE.Vector3(absX - sp.right.x * 1.1, insY, absZ - sp.right.z * 1.1);
-        const ins1 = new THREE.Vector3(absX, insY, absZ);
-        const ins2 = new THREE.Vector3(absX + sp.right.x * 1.1, insY, absZ + sp.right.z * 1.1);
+        const insY = baseY + (this.useBlenderUtilityPoles ? 9.14 : 8.95);
+        const insLat = this.useBlenderUtilityPoles ? 1.18 : 1.1;
+        const insFwd = this.useBlenderUtilityPoles ? 0.35 : 0.0;
+        const ins0 = new THREE.Vector3(
+          absX - sp.right.x * insLat + sp.tangent.x * insFwd,
+          insY,
+          absZ - sp.right.z * insLat + sp.tangent.z * insFwd
+        );
+        const ins1 = new THREE.Vector3(
+          absX + sp.tangent.x * insFwd,
+          insY,
+          absZ + sp.tangent.z * insFwd
+        );
+        const ins2 = new THREE.Vector3(
+          absX + sp.right.x * insLat + sp.tangent.x * insFwd,
+          insY,
+          absZ + sp.right.z * insLat + sp.tangent.z * insFwd
+        );
 
         data.woodPoles.push({
           absPos: wPos,
@@ -1954,18 +2058,20 @@ varying float vSignEmit;`
                 ? SIGN_UV.OVERHEAD_DOWNTOWN
                 : SIGN_UV.OVERHEAD_CANYON;
 
-        for (const sx of [-3.4, 3.4]) {
-          data.signs.push({
-            absPos: new THREE.Vector3(
-              sp.pos.x + sp.right.x * sx,
-              baseY + 7.25,
-              sp.pos.z + sp.right.z * sx
-            ).addScaledVector(sp.tangent, 0.45),
-            quat: gQ.clone(),
-            scale: new THREE.Vector3(5.6, 2.4, 1.0),
-            uvRect: sx > 0 ? signRect : SIGN_UV.OVERHEAD_DOWNTOWN,
-            emissiveBoost: 0.12,
-          });
+        if (!this.useBlenderGantries) {
+          for (const sx of [-3.4, 3.4]) {
+            data.signs.push({
+              absPos: new THREE.Vector3(
+                sp.pos.x + sp.right.x * sx,
+                baseY + 7.25,
+                sp.pos.z + sp.right.z * sx
+              ).addScaledVector(sp.tangent, 0.45),
+              quat: gQ.clone(),
+              scale: new THREE.Vector3(5.6, 2.4, 1.0),
+              uvRect: sx > 0 ? signRect : SIGN_UV.OVERHEAD_DOWNTOWN,
+              emissiveBoost: 0.12,
+            });
+          }
         }
       }
 
@@ -1982,18 +2088,26 @@ varying float vSignEmit;`
 
           const cQ = new THREE.Quaternion();
           this.makeRoadAlignedQuat(sp.tangent, this.tmpUp, cQ);
-          data.signPosts.push({
-            absPos: new THREE.Vector3(absX, baseY + 1.15, absZ),
-            quat: cQ.clone(),
-            scale: new THREE.Vector3(1, 2.5, 1),
-          });
-          data.signs.push({
-            absPos: new THREE.Vector3(absX, baseY + 2.15, absZ),
-            quat: cQ,
-            scale: new THREE.Vector3(1.1, 1.1, 1.0),
-            uvRect: sp.bankAngleRad > 0 ? SIGN_UV.CHEVRON_LEFT : SIGN_UV.CHEVRON_RIGHT,
-            emissiveBoost: 0.18,
-          });
+          if (this.useBlenderChevrons) {
+            data.chevrons.push({
+              absPos: new THREE.Vector3(absX, baseY, absZ),
+              quat: cQ,
+              scale: new THREE.Vector3(1, 1, 1),
+            });
+          } else {
+            data.signPosts.push({
+              absPos: new THREE.Vector3(absX, baseY + 1.15, absZ),
+              quat: cQ.clone(),
+              scale: new THREE.Vector3(1, 2.5, 1),
+            });
+            data.signs.push({
+              absPos: new THREE.Vector3(absX, baseY + 2.15, absZ),
+              quat: cQ,
+              scale: new THREE.Vector3(1.1, 1.1, 1.0),
+              uvRect: sp.bankAngleRad > 0 ? SIGN_UV.CHEVRON_LEFT : SIGN_UV.CHEVRON_RIGHT,
+              emissiveBoost: 0.18,
+            });
+          }
         }
 
         // Speed Limit Signs every 900m
@@ -2226,6 +2340,214 @@ varying float vSignEmit;`
     return out.setFromRotationMatrix(this.tmpMat4B);
   }
 
+  private populateBlenderGuardrailSegments(
+    uStart: number,
+    du: number,
+    data: PropsChunkData
+  ): void {
+    const segLen = 4.0;
+    const steps = Math.floor(HIGHWAY_CHUNK_LENGTH_M / segLen);
+    const tangent = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    const sp0 = createEmptyRoadSample();
+    const sp1 = createEmptyRoadSample();
+
+    for (const side of [-1, 1] as const) {
+      for (let s = 0; s < steps; s++) {
+        const u0 = uStart + s * segLen;
+        const u1 = u0 + segLen;
+        getRoadSampleAtZ(-u0, sp0);
+        if (!this.isGuardrailNeededAt(sp0, side)) continue;
+        getRoadSampleAtZ(-u1, sp1);
+        if (!this.isGuardrailNeededAt(sp1, side)) continue;
+
+        const d0 = side * (sp0.halfAsphaltWidth + (sp0.isBridge ? 0.95 : sp0.shoulderWidth - 0.15));
+        const d1 = side * (sp1.halfAsphaltWidth + (sp1.isBridge ? 0.95 : sp1.shoulderWidth - 0.15));
+        const p0x = sp0.pos.x + sp0.right.x * d0;
+        const p0y = sp0.pos.y + sp0.right.y * d0;
+        const p0z = sp0.pos.z + sp0.right.z * d0;
+        const p1x = sp1.pos.x + sp1.right.x * d1;
+        const p1y = sp1.pos.y + sp1.right.y * d1;
+        const p1z = sp1.pos.z + sp1.right.z * d1;
+
+        tangent.set(p1x - p0x, p1y - p0y, p1z - p0z);
+        const chordLen = tangent.length();
+        if (chordLen < 0.2) continue;
+        tangent.divideScalar(chordLen);
+
+        this.makeRoadAlignedQuat(tangent, sp0.normal, q);
+        q.multiply(
+          new THREE.Quaternion().setFromAxisAngle(
+            this.tmpUp,
+            side < 0 ? Math.PI * 0.5 : -Math.PI * 0.5
+          )
+        );
+
+        data.guardrailSegs.push({
+          absPos: new THREE.Vector3((p0x + p1x) * 0.5, (p0y + p1y) * 0.5, (p0z + p1z) * 0.5),
+          quat: q.clone(),
+          scale: new THREE.Vector3(chordLen / segLen, 1, 1),
+        });
+      }
+    }
+    void du;
+  }
+
+  private populateBlenderJerseyBarriers(
+    i0: number,
+    i1: number,
+    centerD: number,
+    out: PlacementRecord[]
+  ): void {
+    const spStart = this.tmpSamples[i0];
+    const spEnd = this.tmpSamples[Math.min(i1, CHUNK_SEGMENTS)];
+    const u0 = -spStart.absZ;
+    const u1 = -spEnd.absZ;
+    const span = Math.abs(u1 - u0);
+    const steps = Math.max(1, Math.floor(span / 4.0));
+    const dirSign = u1 >= u0 ? 1 : -1;
+    const tangent = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    const a = createEmptyRoadSample();
+    const b = createEmptyRoadSample();
+
+    for (let s = 0; s < steps; s++) {
+      const su0 = u0 + dirSign * s * 4.0;
+      const su1 = su0 + dirSign * 4.0;
+      getRoadSampleAtZ(-su0, a);
+      getRoadSampleAtZ(-su1, b);
+      const ax = a.pos.x + a.right.x * centerD;
+      const ay = a.pos.y + a.right.y * centerD;
+      const az = a.pos.z + a.right.z * centerD;
+      const bx = b.pos.x + b.right.x * centerD;
+      const by = b.pos.y + b.right.y * centerD;
+      const bz = b.pos.z + b.right.z * centerD;
+      tangent.set(bx - ax, by - ay, bz - az);
+      const chordLen = tangent.length();
+      if (chordLen < 0.2) continue;
+      tangent.divideScalar(chordLen);
+      this.makeRoadAlignedQuat(tangent, a.normal, q);
+      q.multiply(new THREE.Quaternion().setFromAxisAngle(this.tmpUp, Math.PI * 0.5));
+      out.push({
+        absPos: new THREE.Vector3((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5),
+        quat: q.clone(),
+        scale: new THREE.Vector3(chordLen / 4.0, 1, 1),
+      });
+    }
+  }
+
+  private createHighwayPanelTexture(headline: string, subline: string, exitTag: string): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#0c5c36';
+    ctx.fillRect(0, 0, 512, 256);
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(12, 12, 488, 232);
+    ctx.fillStyle = '#eab308';
+    ctx.fillRect(28, 26, 170, 44);
+    ctx.fillStyle = '#111827';
+    ctx.font = 'bold 26px sans-serif';
+    ctx.fillText(exitTag, 40, 57);
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 42px sans-serif';
+    ctx.fillText(headline, 28, 134);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '600 28px sans-serif';
+    ctx.fillText(subline, 28, 196);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  public upgradeWithBlenderAssets(
+    registry: import('../../engine/assets/BlenderAssetRegistry').BlenderAssetRegistry
+  ): void {
+    const applyToInst = (
+      im: THREE.InstancedMesh,
+      assetName: string,
+      opts?: { exclude?: RegExp; offset?: THREE.Vector3 }
+    ): boolean => {
+      const merged = registry.extractMultiMaterialMerged(assetName, opts?.exclude);
+      if (!merged) return false;
+      if (opts?.offset) {
+        merged.geometry.translate(opts.offset.x, opts.offset.y, opts.offset.z);
+        merged.geometry.computeBoundingBox();
+        merged.geometry.computeBoundingSphere();
+      }
+      im.geometry = merged.geometry;
+      im.material = merged.materials.length === 1 ? merged.materials[0] : merged.materials;
+      this.extraDisposables.push(merged.geometry, ...merged.materials);
+      return true;
+    };
+
+    const okCobra = applyToInst(this.cobraInst, 'lamp-cobra-highway');
+    const okMedian = applyToInst(this.medianGantryInst, 'lamp-median-twin-led');
+    if (okCobra || okMedian) this.useBlenderLamps = true;
+
+    const okPole1 = applyToInst(this.woodPoleInst, 'prop-utility-pole');
+    const okPole2 = applyToInst(this.woodPoleTransInst, 'prop-utility-pole');
+    if (okPole1 && okPole2) this.useBlenderUtilityPoles = true;
+
+    if (applyToInst(this.guardrailInst, 'prop-guardrail-segment')) {
+      this.useBlenderGuardrails = true;
+    }
+    if (applyToInst(this.jerseyBarrierInst, 'prop-jersey-barrier')) {
+      this.useBlenderJerseyBarriers = true;
+    }
+    if (applyToInst(this.chevronInst, 'prop-chevron-sign')) {
+      this.useBlenderChevrons = true;
+    }
+    if (applyToInst(this.tunnelPortalInst, 'landmark-tunnel-portal')) {
+      this.useBlenderPortals = true;
+    }
+    applyToInst(this.desertTankInst, 'landmark-water-tank');
+    applyToInst(this.craneInst, 'landmark-port-crane');
+
+    // Overhead Sign Gantry structure + dynamic crisp highway guide board CanvasTextures on Sign_Panel_L & Sign_Panel_R
+    if (applyToInst(this.signGantryInst, 'prop-overhead-sign-gantry', { exclude: /Sign_Panel_/ })) {
+      const pL = registry.extractPart('prop-overhead-sign-gantry', /Sign_Panel_L/);
+      const pR = registry.extractPart('prop-overhead-sign-gantry', /Sign_Panel_R/);
+      if (pL && pR) {
+        const texL = this.createHighwayPanelTexture('INTERSTATE 80', 'APEX EXPRESSWAY  ↓', 'EXPRESS');
+        const texR = this.createHighwayPanelTexture('PACIFIC COAST', 'GOLDEN COVE   2 KM ↗', 'EXIT 42');
+        const matL = new THREE.MeshStandardMaterial({ map: texL, roughness: 0.42, metalness: 0.1 });
+        const matR = new THREE.MeshStandardMaterial({ map: texR, roughness: 0.42, metalness: 0.1 });
+        this.signGantryPanelLInst.geometry = pL.geometry;
+        this.signGantryPanelLInst.material = matL;
+        this.signGantryPanelRInst.geometry = pR.geometry;
+        this.signGantryPanelRInst.material = matR;
+        this.extraDisposables.push(pL.geometry, pR.geometry, texL, texR, matL, matR);
+        this.useBlenderGantries = true;
+      }
+    }
+
+    // Tunnel Fan Shroud + Pivot-centered spinning Fan_Blades
+    const fanEntry = registry.getEntry('prop-tunnel-fan');
+    const fanPivotArr = fanEntry?.anchors?.extra?.fanPivot as [number, number, number] | undefined;
+    const pivot = fanPivotArr ? new THREE.Vector3(-fanPivotArr[0], -fanPivotArr[1], -fanPivotArr[2]) : new THREE.Vector3(0, -0.798, 0.22);
+    const shroudPart = registry.extractMultiMaterialMerged('prop-tunnel-fan', /Fan_Blades/);
+    const rotorPart = registry.extractPart('prop-tunnel-fan', /Fan_Blades/);
+    if (shroudPart && rotorPart) {
+      shroudPart.geometry.translate(pivot.x, pivot.y, pivot.z);
+      shroudPart.geometry.computeBoundingSphere();
+      rotorPart.geometry.translate(pivot.x, pivot.y, pivot.z);
+      rotorPart.geometry.computeBoundingSphere();
+      this.tunnelFanShroudInst.geometry = shroudPart.geometry;
+      this.tunnelFanShroudInst.material = shroudPart.materials.length === 1 ? shroudPart.materials[0] : shroudPart.materials;
+      this.tunnelFanRotorInst.geometry = rotorPart.geometry;
+      this.tunnelFanRotorInst.material = rotorPart.material;
+      this.extraDisposables.push(shroudPart.geometry, ...shroudPart.materials, rotorPart.geometry, rotorPart.material);
+    }
+
+    // Rebuild already streamed chunks with the new Blender props
+    this.reset();
+    this.needsRepack = true;
+  }
+
   public dispose(): void {
     this.reset();
     this.container.removeFromParent();
@@ -2244,6 +2566,8 @@ varying float vSignEmit;`
       this.signInst,
       this.signPostInst,
       this.signGantryInst,
+      this.signGantryPanelLInst,
+      this.signGantryPanelRInst,
       this.tunnelFanShroudInst,
       this.tunnelFanRotorInst,
       this.cityTowerInst,
@@ -2254,9 +2578,16 @@ varying float vSignEmit;`
       this.desertTankInst,
       this.desertRockInst,
       this.snowshedInst,
+      this.guardrailInst,
+      this.jerseyBarrierInst,
+      this.chevronInst,
+      this.tunnelPortalInst,
     ];
     for (const im of instList) {
       im.dispose();
+    }
+    for (const d of this.extraDisposables) {
+      d.dispose();
     }
     this.lampHaloInst.geometry.dispose();
     this.groundPoolInst.geometry.dispose();
