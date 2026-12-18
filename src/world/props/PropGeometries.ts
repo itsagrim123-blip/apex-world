@@ -15,6 +15,10 @@ export interface PropGeometryLibrary {
   signBoardGeo: THREE.BufferGeometry;
   signPostGeo: THREE.BufferGeometry;
   signGantryTrussGeo: THREE.BufferGeometry;
+  signGantryLodGeo: THREE.BufferGeometry;
+  guardrailLodGeo: THREE.BufferGeometry;
+  jerseyBarrierLodGeo: THREE.BufferGeometry;
+  woodPoleLodGeo: THREE.BufferGeometry;
   tunnelFanShroudGeo: THREE.BufferGeometry;
   tunnelFanRotorGeo: THREE.BufferGeometry;
   cityTowerGeo: THREE.BufferGeometry;
@@ -199,6 +203,36 @@ export function createPropGeometryLibrary(): PropGeometryLibrary {
   const signGantryTrussGeo = track(mergeGeometryParts(trParts));
   for (const p of trParts) p.geo.dispose();
 
+  // 9b. Mid-distance LOD geometries (<= 48 tris each, used beyond 55m/95m to slash triangle bloat)
+  const gantryLodParts: GeometryPart[] = [
+    { geo: new THREE.BoxGeometry(0.32, 8.1, 0.36), matrix: m4Pos(-9.0, 3.7, 0), color: 0x7a838e },
+    { geo: new THREE.BoxGeometry(0.32, 8.1, 0.36), matrix: m4Pos(9.0, 3.7, 0), color: 0x7a838e },
+    { geo: new THREE.BoxGeometry(18.2, 0.72, 0.42), matrix: m4Pos(0, 7.25, 0), color: 0x868f9a },
+  ];
+  const signGantryLodGeo = track(mergeGeometryParts(gantryLodParts));
+  for (const p of gantryLodParts) p.geo.dispose();
+
+  const guardLodParts: GeometryPart[] = [
+    { geo: new THREE.BoxGeometry(4.0, 0.32, 0.12), matrix: m4Pos(0, 0.62, 0), color: 0xb0b8c2 },
+    { geo: new THREE.BoxGeometry(0.12, 1.12, 0.12), matrix: m4Pos(-1.0, 0.24, 0), color: 0x868e99 },
+    { geo: new THREE.BoxGeometry(0.12, 1.12, 0.12), matrix: m4Pos(1.0, 0.24, 0), color: 0x868e99 },
+  ];
+  const guardrailLodGeo = track(mergeGeometryParts(guardLodParts));
+  for (const p of guardLodParts) p.geo.dispose();
+
+  const jerseyLodParts: GeometryPart[] = [
+    { geo: new THREE.BoxGeometry(3.98, 0.96, 0.44), matrix: m4Pos(0, 0.44, 0), color: 0xd4d9df },
+  ];
+  const jerseyBarrierLodGeo = track(mergeGeometryParts(jerseyLodParts));
+  for (const p of jerseyLodParts) p.geo.dispose();
+
+  const woodLodParts: GeometryPart[] = [
+    { geo: new THREE.CylinderGeometry(0.13, 0.19, 10.0, 6), matrix: m4Pos(0, 4.5, 0), color: 0x5d4633 },
+    { geo: new THREE.BoxGeometry(2.72, 0.14, 0.14), matrix: m4Pos(0, 8.95, 0), color: 0x6a503a },
+  ];
+  const woodPoleLodGeo = track(mergeGeometryParts(woodLodParts));
+  for (const p of woodLodParts) p.geo.dispose();
+
   // 10. Tunnel Jet Ventilation Fan (Shroud + Multi-blade Spinning Rotor)
   const shroudParts: GeometryPart[] = [];
   const outerTube = new THREE.CylinderGeometry(0.62, 0.62, 2.4, 24, 1, true);
@@ -297,10 +331,10 @@ export function createPropGeometryLibrary(): PropGeometryLibrary {
     return g;
   };
 
-  // 14. Coastal Beach Overlook / Surf Shack (foundation plinth extends -3.2m down so slopes never float)
+  // 14. Coastal Beach Overlook / Surf Shack (deep retaining plinth extends -5.4m down so slopes never float)
   const shParts: GeometryPart[] = [];
-  const shPlinth = new THREE.BoxGeometry(8.6, 3.6, 6.6);
-  shParts.push({ geo: shPlinth, matrix: m4Pos(0, -1.6, 0), color: 0x6b5c4d });
+  const shPlinth = new THREE.BoxGeometry(8.6, 5.6, 6.6);
+  shParts.push({ geo: shPlinth, matrix: m4Pos(0, -2.6, 0), color: 0x6b5c4d });
   const shBody = new THREE.BoxGeometry(7.2, 3.1, 5.2);
   shParts.push({ geo: shBody, matrix: m4Pos(0, 1.75, 0), color: 0x8c6d4f });
   const shDeck = new THREE.BoxGeometry(8.8, 0.24, 6.8);
@@ -312,10 +346,10 @@ export function createPropGeometryLibrary(): PropGeometryLibrary {
   const surfShackGeo = track(mergeGeometryParts(shParts));
   for (const p of shParts) p.geo.dispose();
 
-  // 15. Alpine A-Frame Mountain Lodge (steep timber gable + glowing attic + stone plinth)
+  // 15. Alpine A-Frame Mountain Lodge (steep timber gable + glowing attic + deep stone plinth -6.25m)
   const alParts: GeometryPart[] = [];
-  const alPlinth = new THREE.BoxGeometry(10.5, 4.5, 11.5);
-  alParts.push({ geo: alPlinth, matrix: m4Pos(0, -2.0, 0), color: 0x5c6168 });
+  const alPlinth = new THREE.BoxGeometry(10.5, 6.5, 11.5);
+  alParts.push({ geo: alPlinth, matrix: m4Pos(0, -3.0, 0), color: 0x5c6168 });
   const alRoof = buildGableRoof(9.4, 7.6, 10.2, 0.65);
   alParts.push({ geo: alRoof, matrix: m4Pos(0, 0.45, 0), color: 0x3b2c22 });
   const alBody = new THREE.BoxGeometry(7.6, 4.2, 8.8);
@@ -325,10 +359,10 @@ export function createPropGeometryLibrary(): PropGeometryLibrary {
   const alpineLodgeGeo = track(mergeGeometryParts(alParts));
   for (const p of alParts) p.geo.dispose();
 
-  // 16. Desert Elevated Corrugated Steel Water Tank on Trestle
+  // 16. Desert Elevated Corrugated Steel Water Tank on Trestle (footing extends -4.1m down)
   const dtParts: GeometryPart[] = [];
-  const dtFooting = new THREE.BoxGeometry(4.8, 3.0, 4.8);
-  dtParts.push({ geo: dtFooting, matrix: m4Pos(0, -1.4, 0), color: 0x7c6a58 });
+  const dtFooting = new THREE.BoxGeometry(4.8, 4.2, 4.8);
+  dtParts.push({ geo: dtFooting, matrix: m4Pos(0, -2.0, 0), color: 0x7c6a58 });
   for (const lx of [-1.7, 1.7]) {
     for (const lz of [-1.7, 1.7]) {
       const leg = new THREE.BoxGeometry(0.32, 5.2, 0.32);
@@ -368,13 +402,13 @@ export function createPropGeometryLibrary(): PropGeometryLibrary {
   const desertRockMarkerGeo = track(mergeGeometryParts(drParts));
   for (const p of drParts) p.geo.dispose();
 
-  // 18. Alpine Timber/Concrete Snowshed Canopy Module (15m long cantilevered shelter)
+  // 18. Alpine Timber/Concrete Snowshed Canopy Module (15m long cantilevered shelter, deep -3.5m columns)
   const snParts: GeometryPart[] = [];
   for (const sz of [-5.0, 0.0, 5.0]) {
-    const col = new THREE.BoxGeometry(0.95, 7.8, 0.95);
-    snParts.push({ geo: col, matrix: m4Pos(-6.4, 3.6, sz), color: 0x7d838c });
-    const colR = new THREE.BoxGeometry(0.75, 7.2, 0.75);
-    snParts.push({ geo: colR, matrix: m4Pos(6.4, 3.4, sz), color: 0x7d838c });
+    const col = new THREE.BoxGeometry(0.95, 11.0, 0.95);
+    snParts.push({ geo: col, matrix: m4Pos(-6.4, 2.0, sz), color: 0x7d838c });
+    const colR = new THREE.BoxGeometry(0.75, 10.6, 0.75);
+    snParts.push({ geo: colR, matrix: m4Pos(6.4, 1.9, sz), color: 0x7d838c });
   }
   const snowRoof = new THREE.BoxGeometry(14.8, 0.65, 15.0);
   snParts.push({ geo: snowRoof, matrix: m4Pos(0, 7.35, 0, 0, 0, -0.14), color: 0x6c727a });
@@ -395,6 +429,10 @@ export function createPropGeometryLibrary(): PropGeometryLibrary {
     signBoardGeo,
     signPostGeo,
     signGantryTrussGeo,
+    signGantryLodGeo,
+    guardrailLodGeo,
+    jerseyBarrierLodGeo,
+    woodPoleLodGeo,
     tunnelFanShroudGeo,
     tunnelFanRotorGeo,
     cityTowerGeo,

@@ -46,7 +46,7 @@ const STEER_RAMP_UP_SEC = 0.18;
 const STEER_RETURN_SEC = 0.075;
 const STEER_COUNTER_SEC = 0.09;
 
-export const TouchControls: React.FC<TouchControlsProps> = ({
+const TouchControlsImpl: React.FC<TouchControlsProps> = ({
   steerMode,
   nitrousPct,
   nitrousActive,
@@ -750,3 +750,5 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     </div>
   );
 };
+
+export const TouchControls = React.memo(TouchControlsImpl);

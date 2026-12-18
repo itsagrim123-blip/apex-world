@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LOOK_SPEC, PERF_BUDGET, normalizeMaterialTextureSpaces } from '../../core/PerfAndLookSpec';
 import type { GraphicsPreset } from '../../types/sim';
 import { BlenderAssetRegistry } from '../../engine/assets/BlenderAssetRegistry';
 import { WorldEnvironmentState } from '../WorldEnvironmentState';
@@ -14,15 +15,17 @@ import {
 import {
   applyTreeWindMaterialShader,
   createTreeLibrary,
+  smoothSphericalCanopyNormals,
   type TreeLibrarySet,
   type TreeSpeciesId,
 } from './TreeLibrary';
 
 const BAND_LENGTH_M = 160;
-const AHEAD_M = 640;
-const BEHIND_M = 200;
-const DISPOSE_BEHIND_M = 250;
-const MAX_INSTANCES_PER_SPECIES = 650;
+const DISPOSE_BEHIND_M = 280;
+const LOD_PROXY_DIST_M = 95;
+const FRUSTUM_DOT_MIN = 0.34;
+const MAX_INSTANCES_PER_SPECIES = 400;
+const MAX_SHADOW_PROXIES_PER_SPECIES = 128;
 
 const SPECIES_IDS: readonly TreeSpeciesId[] = [
   'alpine_fir',
@@ -56,9 +59,15 @@ interface TreeBandCache {
 }
 
 interface SpeciesPool {
+  boundingRadius: number;
   trunkMesh: THREE.InstancedMesh;
   canopyMesh: THREE.InstancedMesh | null;
-  activeCount: number;
+  proxyTrunkMesh: THREE.InstancedMesh;
+  proxyCanopyMesh: THREE.InstancedMesh | null;
+  shadowTrunkMesh: THREE.InstancedMesh;
+  lodCount: number;
+  proxyCount: number;
+  shadowCount: number;
 }
 
 function hash2(ix: number, iz: number, seed: number): number {
@@ -147,8 +156,18 @@ export class TreeSystem {
   private readonly library: TreeLibrarySet;
   private readonly pools = new Map<TreeSpeciesId, SpeciesPool>();
   private readonly bands = new Map<number, TreeBandCache>();
+  private readonly shadowProxyMat: THREE.MeshBasicMaterial;
 
-  private lastBandRangeKey = '';
+  private lastMinBand = Number.NaN;
+  private lastMaxBand = Number.NaN;
+  private lastQuality: GraphicsPreset | null = null;
+  private lastMobileMode = false;
+  private lastCamX = Number.NaN;
+  private lastCamY = Number.NaN;
+  private lastCamZ = Number.NaN;
+  private lastFwdX = 0;
+  private lastFwdZ = -1;
+  private forceRebuild = true;
   private totalActiveTrees = 0;
 
   private readonly tmpMat4 = new THREE.Matrix4();
@@ -157,15 +176,36 @@ export class TreeSystem {
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpScale = new THREE.Vector3();
   private readonly tmpColor = new THREE.Color();
+  private readonly renderCamFwd = new THREE.Vector3(0, 0, -1);
+  private hasRenderCamFwd = false;
+  private capturedCamThisFrame = false;
   private mobileMode = false;
+
+  private readonly captureCamCallback = (
+    _renderer: THREE.WebGLRenderer,
+    _scene: THREE.Scene,
+    camera: THREE.Camera
+  ): void => {
+    if (this.capturedCamThisFrame) return;
+    camera.getWorldDirection(this.renderCamFwd);
+    this.hasRenderCamFwd = true;
+    this.capturedCamThisFrame = true;
+  };
 
   public setMobileMode(mobile: boolean): void {
     if (this.mobileMode === mobile) return;
     this.mobileMode = mobile;
-    this.lastBandRangeKey = '';
+    this.forceRebuild = true;
     for (const pool of this.pools.values()) {
-      if (pool.canopyMesh) {
-        pool.canopyMesh.castShadow = !mobile;
+      if (pool.canopyMesh) pool.canopyMesh.castShadow = false;
+      if (pool.proxyCanopyMesh) pool.proxyCanopyMesh.castShadow = false;
+      pool.trunkMesh.castShadow = false;
+      pool.proxyTrunkMesh.castShadow = false;
+      pool.shadowTrunkMesh.castShadow = !mobile;
+      if (mobile) {
+        pool.shadowCount = 0;
+        pool.shadowTrunkMesh.count = 0;
+        pool.shadowTrunkMesh.visible = false;
       }
     }
   }
@@ -173,19 +213,27 @@ export class TreeSystem {
   constructor() {
     this.container.name = 'TreeSystem';
     this.library = createTreeLibrary();
+    this.shadowProxyMat = new THREE.MeshBasicMaterial({
+      colorWrite: false,
+      depthWrite: false,
+    });
 
     const initTint = new THREE.Color(1, 1, 1);
     for (const id of SPECIES_IDS) {
       const arch = this.library.archetypes[id];
+
       const trunkMesh = new THREE.InstancedMesh(
         arch.trunkGeometry,
         arch.trunkMaterial,
         MAX_INSTANCES_PER_SPECIES
       );
       trunkMesh.count = 0;
-      trunkMesh.castShadow = true;
+      trunkMesh.visible = false;
+      trunkMesh.castShadow = false;
       trunkMesh.receiveShadow = true;
       trunkMesh.frustumCulled = false;
+      trunkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      trunkMesh.onBeforeRender = this.captureCamCallback;
 
       let canopyMesh: THREE.InstancedMesh | null = null;
       if (arch.canopyGeometry && arch.canopyMaterial) {
@@ -195,54 +243,162 @@ export class TreeSystem {
           MAX_INSTANCES_PER_SPECIES
         );
         canopyMesh.count = 0;
-        canopyMesh.castShadow = true;
+        canopyMesh.visible = false;
+        canopyMesh.castShadow = false;
         canopyMesh.receiveShadow = true;
         canopyMesh.frustumCulled = false;
+        canopyMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         canopyMesh.setColorAt(0, initTint);
         if (canopyMesh.instanceColor) canopyMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+        canopyMesh.onBeforeRender = this.captureCamCallback;
         this.container.add(canopyMesh);
       }
 
-      this.container.add(trunkMesh);
-      this.pools.set(id, { trunkMesh, canopyMesh, activeCount: 0 });
+      const proxyTrunkMesh = new THREE.InstancedMesh(
+        arch.proxyTrunkGeometry,
+        arch.trunkMaterial,
+        MAX_INSTANCES_PER_SPECIES
+      );
+      proxyTrunkMesh.count = 0;
+      proxyTrunkMesh.visible = false;
+      proxyTrunkMesh.castShadow = false;
+      proxyTrunkMesh.receiveShadow = false;
+      proxyTrunkMesh.frustumCulled = false;
+      proxyTrunkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      proxyTrunkMesh.onBeforeRender = this.captureCamCallback;
+
+      let proxyCanopyMesh: THREE.InstancedMesh | null = null;
+      if (arch.proxyCanopyGeometry && arch.canopyMaterial) {
+        proxyCanopyMesh = new THREE.InstancedMesh(
+          arch.proxyCanopyGeometry,
+          arch.canopyMaterial,
+          MAX_INSTANCES_PER_SPECIES
+        );
+        proxyCanopyMesh.count = 0;
+        proxyCanopyMesh.visible = false;
+        proxyCanopyMesh.castShadow = false;
+        proxyCanopyMesh.receiveShadow = false;
+        proxyCanopyMesh.frustumCulled = false;
+        proxyCanopyMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        proxyCanopyMesh.setColorAt(0, initTint);
+        if (proxyCanopyMesh.instanceColor) proxyCanopyMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+        proxyCanopyMesh.onBeforeRender = this.captureCamCallback;
+        this.container.add(proxyCanopyMesh);
+      }
+
+      const shadowTrunkMesh = new THREE.InstancedMesh(
+        arch.proxyTrunkGeometry,
+        this.shadowProxyMat,
+        MAX_SHADOW_PROXIES_PER_SPECIES
+      );
+      shadowTrunkMesh.count = 0;
+      shadowTrunkMesh.visible = false;
+      shadowTrunkMesh.castShadow = true;
+      shadowTrunkMesh.receiveShadow = false;
+      shadowTrunkMesh.frustumCulled = false;
+      shadowTrunkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
+      this.container.add(trunkMesh, proxyTrunkMesh, shadowTrunkMesh);
+      this.pools.set(id, {
+        boundingRadius: arch.boundingRadius,
+        trunkMesh,
+        canopyMesh,
+        proxyTrunkMesh,
+        proxyCanopyMesh,
+        shadowTrunkMesh,
+        lodCount: 0,
+        proxyCount: 0,
+        shadowCount: 0,
+      });
     }
   }
 
   public update(cameraPos: THREE.Vector3, quality: GraphicsPreset = 'high'): void {
+    this.capturedCamThisFrame = false;
     const worldOffset = WorldEnvironmentState.uniforms.uWorldOffset.value;
     const camAbsZ = cameraPos.z + worldOffset.z;
 
-    const aheadScale = this.mobileMode
-      ? 0.56
-      : quality === 'ultra'
-        ? 1.0
-        : quality === 'high'
-          ? 0.92
-          : quality === 'balanced'
-            ? 0.78
-            : 0.62;
-    const minBand = Math.floor((camAbsZ - AHEAD_M * aheadScale) / BAND_LENGTH_M);
-    const maxBand = Math.floor((camAbsZ + (this.mobileMode ? 120 : BEHIND_M)) / BAND_LENGTH_M);
+    const budget = this.mobileMode ? PERF_BUDGET.mobile : PERF_BUDGET.desktop;
+    const maxDistM = budget.treeMaxDistanceM;
+    const shadowMaxDistM = budget.treeShadowMaxDistanceM;
+    const nearSafetyM = Math.max(32, shadowMaxDistM);
 
-    // Dispose bands > 250m behind camera
-    for (const [idx, band] of this.bands.entries()) {
-      const distBehind = band.minAbsZ - camAbsZ;
-      if (distBehind > DISPOSE_BEHIND_M || idx < minBand - 2) {
-        this.bands.delete(idx);
+    const minBand = Math.floor((camAbsZ - maxDistM - 20) / BAND_LENGTH_M);
+    const maxBand = Math.floor((camAbsZ + maxDistM + 20) / BAND_LENGTH_M);
+
+    const bandsShifted = minBand !== this.lastMinBand || maxBand !== this.lastMaxBand;
+    if (bandsShifted) {
+      for (const idx of this.bands.keys()) {
+        const distBehind = idx * BAND_LENGTH_M - camAbsZ;
+        if (distBehind > DISPOSE_BEHIND_M || idx < minBand - 2) {
+          this.bands.delete(idx);
+        }
       }
     }
 
-    const rangeKey = `${minBand}|${maxBand}|${quality}`;
-    if (rangeKey === this.lastBandRangeKey) return;
-    this.lastBandRangeKey = rangeKey;
-
-    for (const id of SPECIES_IDS) {
-      const pool = this.pools.get(id)!;
-      pool.activeCount = 0;
+    let fwdX = 0;
+    let fwdZ = -1;
+    if (this.hasRenderCamFwd) {
+      fwdX = this.renderCamFwd.x;
+      fwdZ = this.renderCamFwd.z;
+    } else {
+      const spFwd = getRoadSampleAtZ(camAbsZ, tmpRoad);
+      fwdX = spFwd.tangent.x;
+      fwdZ = spFwd.tangent.z;
+    }
+    const fwdLen = Math.hypot(fwdX, fwdZ);
+    if (fwdLen > 1e-4) {
+      fwdX /= fwdLen;
+      fwdZ /= fwdLen;
+    } else {
+      fwdX = 0;
+      fwdZ = -1;
     }
 
-    const densityKeep =
-      quality === 'ultra' ? 1.0 : quality === 'high' ? 0.88 : quality === 'balanced' ? 0.7 : 0.45;
+    const camDx = cameraPos.x - this.lastCamX;
+    const camDy = cameraPos.y - this.lastCamY;
+    const camDz = cameraPos.z - this.lastCamZ;
+    const camMovedSq = camDx * camDx + camDy * camDy + camDz * camDz;
+    const camDirDot = fwdX * this.lastFwdX + fwdZ * this.lastFwdZ;
+
+    if (
+      !this.forceRebuild &&
+      !bandsShifted &&
+      quality === this.lastQuality &&
+      this.mobileMode === this.lastMobileMode &&
+      camMovedSq < 0.64 &&
+      camDirDot > 0.9994
+    ) {
+      return;
+    }
+
+    this.forceRebuild = false;
+    this.lastMinBand = minBand;
+    this.lastMaxBand = maxBand;
+    this.lastQuality = quality;
+    this.lastMobileMode = this.mobileMode;
+    this.lastCamX = cameraPos.x;
+    this.lastCamY = cameraPos.y;
+    this.lastCamZ = cameraPos.z;
+    this.lastFwdX = fwdX;
+    this.lastFwdZ = fwdZ;
+
+    for (let s = 0; s < SPECIES_IDS.length; s++) {
+      const pool = this.pools.get(SPECIES_IDS[s])!;
+      pool.lodCount = 0;
+      pool.proxyCount = 0;
+      pool.shadowCount = 0;
+    }
+
+    const densityKeep = this.mobileMode
+      ? 0.72
+      : quality === 'ultra'
+        ? 1.0
+        : quality === 'high'
+          ? 0.9
+          : quality === 'balanced'
+            ? 0.72
+            : 0.48;
 
     for (let b = minBand; b <= maxBand; b++) {
       let cache = this.bands.get(b);
@@ -251,41 +407,98 @@ export class TreeSystem {
         this.bands.set(b, cache);
       }
 
-      for (let i = 0; i < cache.trees.length; i++) {
+      const trees = cache.trees;
+      for (let i = 0; i < trees.length; i++) {
         if (densityKeep < 1.0 && ((i * 2654435761) >>> 0) / 4294967295 > densityKeep) continue;
 
-        const rec = cache.trees[i];
+        const rec = trees[i];
         const pool = this.pools.get(rec.species)!;
-        if (pool.activeCount >= MAX_INSTANCES_PER_SPECIES) continue;
 
-        const idx = pool.activeCount;
-        this.tmpPos.set(rec.absX - worldOffset.x, rec.y, rec.absZ - worldOffset.z);
+        const localX = rec.absX - worldOffset.x;
+        const localZ = rec.absZ - worldOffset.z;
+        const dx = localX - cameraPos.x;
+        const dz = localZ - cameraPos.z;
+        const distSq = dx * dx + dz * dz;
+        const effMaxDist = maxDistM + pool.boundingRadius;
+        if (distSq > effMaxDist * effMaxDist) continue;
+
+        const dist = Math.sqrt(distSq);
+        if (dist > nearSafetyM) {
+          const projFwd = dx * fwdX + dz * fwdZ;
+          if (projFwd < dist * FRUSTUM_DOT_MIN - (pool.boundingRadius + 6.0)) continue;
+        }
+
+        this.tmpPos.set(localX, rec.y, localZ);
         this.tmpEuler.set(rec.rx, rec.ry, rec.rz);
         this.tmpQuat.setFromEuler(this.tmpEuler);
         this.tmpScale.set(rec.scale, rec.scale, rec.scale);
         this.tmpMat4.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
 
-        pool.trunkMesh.setMatrixAt(idx, this.tmpMat4);
-        if (pool.canopyMesh) {
-          pool.canopyMesh.setMatrixAt(idx, this.tmpMat4);
-          this.tmpColor.setRGB(rec.tintR, rec.tintG, rec.tintB);
-          pool.canopyMesh.setColorAt(idx, this.tmpColor);
+        const useProxy = this.mobileMode || dist > LOD_PROXY_DIST_M;
+        if (useProxy) {
+          if (pool.proxyCount < MAX_INSTANCES_PER_SPECIES) {
+            const idx = pool.proxyCount;
+            pool.proxyTrunkMesh.setMatrixAt(idx, this.tmpMat4);
+            if (pool.proxyCanopyMesh) {
+              pool.proxyCanopyMesh.setMatrixAt(idx, this.tmpMat4);
+              this.tmpColor.setRGB(rec.tintR, rec.tintG, rec.tintB);
+              pool.proxyCanopyMesh.setColorAt(idx, this.tmpColor);
+            }
+            pool.proxyCount++;
+          }
+        } else if (pool.lodCount < MAX_INSTANCES_PER_SPECIES) {
+          const idx = pool.lodCount;
+          pool.trunkMesh.setMatrixAt(idx, this.tmpMat4);
+          if (pool.canopyMesh) {
+            pool.canopyMesh.setMatrixAt(idx, this.tmpMat4);
+            this.tmpColor.setRGB(rec.tintR, rec.tintG, rec.tintB);
+            pool.canopyMesh.setColorAt(idx, this.tmpColor);
+          }
+          pool.lodCount++;
         }
-        pool.activeCount++;
+
+        if (!this.mobileMode && shadowMaxDistM > 0 && dist <= shadowMaxDistM) {
+          if (pool.shadowCount < MAX_SHADOW_PROXIES_PER_SPECIES) {
+            pool.shadowTrunkMesh.setMatrixAt(pool.shadowCount, this.tmpMat4);
+            pool.shadowCount++;
+          }
+        }
       }
     }
 
     let total = 0;
-    for (const id of SPECIES_IDS) {
-      const pool = this.pools.get(id)!;
-      pool.trunkMesh.count = pool.activeCount;
-      pool.trunkMesh.instanceMatrix.needsUpdate = true;
+    for (let s = 0; s < SPECIES_IDS.length; s++) {
+      const pool = this.pools.get(SPECIES_IDS[s])!;
+
+      pool.trunkMesh.count = pool.lodCount;
+      pool.trunkMesh.visible = pool.lodCount > 0;
+      if (pool.lodCount > 0) pool.trunkMesh.instanceMatrix.needsUpdate = true;
       if (pool.canopyMesh) {
-        pool.canopyMesh.count = pool.activeCount;
-        pool.canopyMesh.instanceMatrix.needsUpdate = true;
-        if (pool.canopyMesh.instanceColor) pool.canopyMesh.instanceColor.needsUpdate = true;
+        pool.canopyMesh.count = pool.lodCount;
+        pool.canopyMesh.visible = pool.lodCount > 0;
+        if (pool.lodCount > 0) {
+          pool.canopyMesh.instanceMatrix.needsUpdate = true;
+          if (pool.canopyMesh.instanceColor) pool.canopyMesh.instanceColor.needsUpdate = true;
+        }
       }
-      total += pool.activeCount;
+
+      pool.proxyTrunkMesh.count = pool.proxyCount;
+      pool.proxyTrunkMesh.visible = pool.proxyCount > 0;
+      if (pool.proxyCount > 0) pool.proxyTrunkMesh.instanceMatrix.needsUpdate = true;
+      if (pool.proxyCanopyMesh) {
+        pool.proxyCanopyMesh.count = pool.proxyCount;
+        pool.proxyCanopyMesh.visible = pool.proxyCount > 0;
+        if (pool.proxyCount > 0) {
+          pool.proxyCanopyMesh.instanceMatrix.needsUpdate = true;
+          if (pool.proxyCanopyMesh.instanceColor) pool.proxyCanopyMesh.instanceColor.needsUpdate = true;
+        }
+      }
+
+      pool.shadowTrunkMesh.count = pool.shadowCount;
+      pool.shadowTrunkMesh.visible = !this.mobileMode && pool.shadowCount > 0;
+      if (pool.shadowTrunkMesh.visible) pool.shadowTrunkMesh.instanceMatrix.needsUpdate = true;
+
+      total += pool.lodCount + pool.proxyCount;
     }
     this.totalActiveTrees = total;
   }
@@ -326,15 +539,15 @@ export class TreeSystem {
         trees.push({
           species: 'urban_maple',
           absX,
-          y: ts.height - 0.08,
+          y: ts.height - 0.15,
           absZ,
           rx: (r - 0.5) * 0.05,
           ry: r * Math.PI * 2,
           rz: (r - 0.5) * 0.05,
           scale: 0.85 + r * 0.3,
-          tintR: 0.92 + r * 0.14,
-          tintG: 0.94 + r * 0.12,
-          tintB: 0.9 + r * 0.1,
+          tintR: 0.86 + r * 0.12,
+          tintG: 0.88 + r * 0.11,
+          tintB: 0.84 + r * 0.1,
         });
       }
     }
@@ -419,60 +632,78 @@ export class TreeSystem {
       const rz = (r4 - 0.5) * 2 * maxLeanRad;
       const ry = r3 * Math.PI * 2;
 
-      const tintVar = 0.86 + r5 * 0.24;
+      const tintVar = 0.82 + r5 * 0.18;
       trees.push({
         species,
         absX,
-        y: ts.height - 0.14,
+        y: ts.height - 0.15,
         absZ,
         rx,
         ry,
         rz,
         scale,
-        tintR: tintVar * (0.96 + r1 * 0.08),
-        tintG: tintVar * (0.98 + r2 * 0.06),
-        tintB: tintVar * (0.92 + r4 * 0.08),
+        tintR: tintVar * (0.94 + r1 * 0.06),
+        tintG: tintVar * (0.95 + r2 * 0.05),
+        tintB: tintVar * (0.9 + r4 * 0.06),
       });
     }
 
     return { bandIdx, minAbsZ, trees };
   }
 
+  private shiftMatrixPool(mesh: THREE.InstancedMesh, count: number, shift: THREE.Vector3): void {
+    if (count <= 0) return;
+    const arr = mesh.instanceMatrix.array as Float32Array;
+    for (let i = 0; i < count; i++) {
+      const off = i * 16;
+      arr[off + 12] -= shift.x;
+      arr[off + 13] -= shift.y;
+      arr[off + 14] -= shift.z;
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+
   public onOriginShift(shift: THREE.Vector3): void {
+    if (!Number.isNaN(this.lastCamX)) {
+      this.lastCamX -= shift.x;
+      this.lastCamY -= shift.y;
+      this.lastCamZ -= shift.z;
+    }
     for (const id of SPECIES_IDS) {
       const pool = this.pools.get(id)!;
-      if (pool.activeCount === 0) continue;
-
-      const tArr = pool.trunkMesh.instanceMatrix.array as Float32Array;
-      for (let i = 0; i < pool.activeCount; i++) {
-        const off = i * 16;
-        tArr[off + 12] -= shift.x;
-        tArr[off + 13] -= shift.y;
-        tArr[off + 14] -= shift.z;
-      }
-      pool.trunkMesh.instanceMatrix.needsUpdate = true;
-
-      if (pool.canopyMesh) {
-        const cArr = pool.canopyMesh.instanceMatrix.array as Float32Array;
-        for (let i = 0; i < pool.activeCount; i++) {
-          const off = i * 16;
-          cArr[off + 12] -= shift.x;
-          cArr[off + 13] -= shift.y;
-          cArr[off + 14] -= shift.z;
-        }
-        pool.canopyMesh.instanceMatrix.needsUpdate = true;
-      }
+      this.shiftMatrixPool(pool.trunkMesh, pool.lodCount, shift);
+      if (pool.canopyMesh) this.shiftMatrixPool(pool.canopyMesh, pool.lodCount, shift);
+      this.shiftMatrixPool(pool.proxyTrunkMesh, pool.proxyCount, shift);
+      if (pool.proxyCanopyMesh) this.shiftMatrixPool(pool.proxyCanopyMesh, pool.proxyCount, shift);
+      this.shiftMatrixPool(pool.shadowTrunkMesh, pool.shadowCount, shift);
     }
   }
 
   public reset(): void {
     this.bands.clear();
-    this.lastBandRangeKey = '';
+    this.forceRebuild = true;
+    this.lastMinBand = Number.NaN;
+    this.lastMaxBand = Number.NaN;
+    this.lastCamX = Number.NaN;
     for (const id of SPECIES_IDS) {
       const pool = this.pools.get(id)!;
-      pool.activeCount = 0;
+      pool.lodCount = 0;
+      pool.proxyCount = 0;
+      pool.shadowCount = 0;
       pool.trunkMesh.count = 0;
-      if (pool.canopyMesh) pool.canopyMesh.count = 0;
+      pool.trunkMesh.visible = false;
+      if (pool.canopyMesh) {
+        pool.canopyMesh.count = 0;
+        pool.canopyMesh.visible = false;
+      }
+      pool.proxyTrunkMesh.count = 0;
+      pool.proxyTrunkMesh.visible = false;
+      if (pool.proxyCanopyMesh) {
+        pool.proxyCanopyMesh.count = 0;
+        pool.proxyCanopyMesh.visible = false;
+      }
+      pool.shadowTrunkMesh.count = 0;
+      pool.shadowTrunkMesh.visible = false;
     }
     this.totalActiveTrees = 0;
   }
@@ -485,8 +716,14 @@ export class TreeSystem {
     let dc = 0;
     for (const id of SPECIES_IDS) {
       const pool = this.pools.get(id)!;
-      if (pool.activeCount > 0) {
+      if (pool.lodCount > 0) {
         dc += pool.canopyMesh ? 2 : 1;
+      }
+      if (pool.proxyCount > 0) {
+        dc += pool.proxyCanopyMesh ? 2 : 1;
+      }
+      if (pool.shadowTrunkMesh.visible && pool.shadowCount > 0) {
+        dc += 1;
       }
     }
     return {
@@ -538,49 +775,62 @@ export class TreeSystem {
         const trunkMulti = registry.extractMultiMaterialMerged(assetName, /Canopy_Foliage/i);
         if (trunkMulti) {
           addWindAttributes(trunkMulti.geometry, h, false);
+          let barkMat: THREE.Material | null = null;
           for (const m of trunkMulti.materials) {
+            normalizeMaterialTextureSpaces(m);
             if ((m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
               applyTreeWindMaterialShader(m as THREE.MeshStandardMaterial, sway, 0.0, false);
             }
+            if (!barkMat && /bark/i.test(m.name)) barkMat = m;
           }
           pool.trunkMesh.geometry.dispose();
           pool.trunkMesh.geometry = trunkMulti.geometry;
           pool.trunkMesh.material = trunkMulti.materials;
+          pool.proxyTrunkMesh.material = barkMat ?? trunkMulti.materials[0];
         }
       } else {
         const trunkPart = registry.extractPart(assetName, /^(Trunk_Bark|Cactus_Body)$/i);
         if (trunkPart) {
           addWindAttributes(trunkPart.geometry, h, false);
+          normalizeMaterialTextureSpaces(trunkPart.material);
           if ((trunkPart.material as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
             applyTreeWindMaterialShader(trunkPart.material as THREE.MeshStandardMaterial, sway, 0.0, false);
           }
           pool.trunkMesh.geometry.dispose();
           pool.trunkMesh.geometry = trunkPart.geometry;
           pool.trunkMesh.material = trunkPart.material;
+          pool.proxyTrunkMesh.material = trunkPart.material;
         }
       }
 
       if (pool.canopyMesh) {
         const canopyPart = registry.extractPart(assetName, /^Canopy_Foliage$/i);
         if (canopyPart) {
+          smoothSphericalCanopyNormals(canopyPart.geometry);
           addWindAttributes(canopyPart.geometry, h, true);
+          normalizeMaterialTextureSpaces(canopyPart.material);
           const mat = canopyPart.material as THREE.MeshStandardMaterial;
           if (mat.isMeshStandardMaterial) {
-            // Keep alphaTest low so downsampled mipmaps of thin pine needles / palm fronds stay lush at distance
-            mat.alphaTest = 0.08;
+            mat.alphaTest = LOOK_SPEC.foliage.canopyAlphaTest;
             mat.transparent = false;
+            mat.depthWrite = true;
             mat.side = THREE.DoubleSide;
-            mat.color.multiplyScalar(1.35);
+            mat.color.setHex(0xedf2e6);
             applyTreeWindMaterialShader(mat, sway, flutter, true);
           }
+          pool.canopyMesh.castShadow = false;
           pool.canopyMesh.geometry.dispose();
           pool.canopyMesh.geometry = canopyPart.geometry;
           pool.canopyMesh.material = canopyPart.material;
+          if (pool.proxyCanopyMesh) {
+            pool.proxyCanopyMesh.castShadow = false;
+            pool.proxyCanopyMesh.material = canopyPart.material;
+          }
         }
       }
     }
 
-    this.lastBandRangeKey = '';
+    this.forceRebuild = true;
   }
 
   public dispose(): void {
@@ -590,8 +840,12 @@ export class TreeSystem {
       const pool = this.pools.get(id)!;
       pool.trunkMesh.dispose();
       pool.canopyMesh?.dispose();
+      pool.proxyTrunkMesh.dispose();
+      pool.proxyCanopyMesh?.dispose();
+      pool.shadowTrunkMesh.dispose();
     }
     this.pools.clear();
+    this.shadowProxyMat.dispose();
     this.library.dispose();
   }
 }

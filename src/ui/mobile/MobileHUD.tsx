@@ -77,7 +77,130 @@ function getRpmSegmentClass(index: number, litCount: number): string {
   return 'apex-rpm-seg lit-cool';
 }
 
-export const MobileHUD: React.FC<MobileHUDProps> = ({
+interface MobileQuickActionsProps {
+  steerMode: SteerMode;
+  hapticsEnabled: boolean;
+  headlightsOn: boolean;
+  weather: WorldSettings['weather'];
+  drawerOpen: boolean;
+  onCycleSteerMode: () => void;
+  onToggleHaptics: () => void;
+  onAction: (action: InputAction) => void;
+  onToggleDrawer: () => void;
+}
+
+const MobileQuickActions = React.memo<MobileQuickActionsProps>(
+  ({
+    steerMode,
+    hapticsEnabled,
+    headlightsOn,
+    weather,
+    drawerOpen,
+    onCycleSteerMode,
+    onToggleHaptics,
+    onAction,
+    onToggleDrawer,
+  }) => {
+    const steerIcon =
+      steerMode === 'buttons' ? (
+        <Gamepad2 size={15} />
+      ) : steerMode === 'slider' ? (
+        <MoveHorizontal size={15} />
+      ) : (
+        <Smartphone size={15} />
+      );
+    const steerShortLabel =
+      steerMode === 'buttons' ? 'PAD' : steerMode === 'slider' ? 'SLD' : 'TILT';
+
+    return (
+      <div className="apex-carbon-glass apex-quick-actions">
+        <button
+          type="button"
+          className={`apex-mobile-btn ${steerMode === 'gyro' ? 'is-cyan' : ''}`}
+          onClick={onCycleSteerMode}
+          aria-label={`Steer mode ${steerMode}`}
+          title="Cycle Steering Mode (Pad / Slider / Tilt)"
+        >
+          {steerIcon}
+          <span className="apex-mobile-btn-label">{steerShortLabel}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`apex-mobile-btn ${hapticsEnabled ? 'is-active' : ''}`}
+          onClick={onToggleHaptics}
+          aria-label={hapticsEnabled ? 'Mute Haptics' : 'Enable Haptics'}
+          aria-pressed={hapticsEnabled}
+          title="Toggle Haptic Feedback"
+        >
+          <Vibrate size={15} />
+          <span className="apex-mobile-btn-label">{hapticsEnabled ? 'VIB' : 'OFF'}</span>
+        </button>
+
+        <button
+          type="button"
+          className="apex-mobile-btn"
+          onClick={() => onAction('cycleCamera')}
+          aria-label="Cycle Camera"
+          title="Cycle Camera"
+        >
+          <Camera size={15} />
+          <span className="apex-mobile-btn-label">CAM</span>
+        </button>
+
+        <button
+          type="button"
+          className={`apex-mobile-btn apex-mobile-btn-hide-xs ${
+            headlightsOn ? 'is-active' : ''
+          }`}
+          onClick={() => onAction('toggleLights')}
+          aria-label="Toggle Headlights"
+          aria-pressed={headlightsOn}
+          title="Headlights"
+        >
+          <Lightbulb size={15} />
+          <span className="apex-mobile-btn-label">LIT</span>
+        </button>
+
+        <button
+          type="button"
+          className="apex-mobile-btn apex-mobile-btn-hide-xs"
+          onClick={() => onAction('cycleTimeWeather')}
+          aria-label="Cycle Time and Weather"
+          title="Cycle Time & Weather"
+        >
+          {weather === 'rain' ? <CloudRain size={15} /> : <Sun size={15} />}
+          <span className="apex-mobile-btn-label">SKY</span>
+        </button>
+
+        <button
+          type="button"
+          className="apex-mobile-btn apex-mobile-btn-hide-xs"
+          onClick={() => onAction('resetCar')}
+          aria-label="Reset Car"
+          title="Pit Reset"
+        >
+          <RotateCcw size={15} />
+          <span className="apex-mobile-btn-label">RST</span>
+        </button>
+
+        <button
+          type="button"
+          className={`apex-mobile-btn ${drawerOpen ? 'is-active' : ''}`}
+          onClick={onToggleDrawer}
+          aria-label="Toggle Menu Drawer"
+          aria-expanded={drawerOpen}
+          title="More Controls"
+        >
+          {drawerOpen ? <X size={16} /> : <Menu size={16} />}
+          <span className="apex-mobile-btn-label">MENU</span>
+        </button>
+      </div>
+    );
+  }
+);
+
+const MobileHUDImpl: React.FC<MobileHUDProps> = ({
   telemetry,
   tuning,
   world,
@@ -155,28 +278,42 @@ export const MobileHUD: React.FC<MobileHUDProps> = ({
     });
   }, [gyroController]);
 
-  const handleCycleSteerMode = () => {
-    const idx = STEER_MODE_ORDER.indexOf(steerMode);
-    const next = STEER_MODE_ORDER[(idx + 1) % STEER_MODE_ORDER.length];
-    triggerHaptic(hapticsEnabled, 12);
-    if (next === 'gyro') {
-      handleRequestGyroPermission();
-    }
-    setAndPersistSteerMode(next);
-  };
+  const handleCycleSteerMode = useCallback(() => {
+    setSteerMode((prev) => {
+      const idx = STEER_MODE_ORDER.indexOf(prev);
+      const next = STEER_MODE_ORDER[(idx + 1) % STEER_MODE_ORDER.length];
+      triggerHaptic(hapticsEnabled, 12);
+      if (next === 'gyro') {
+        handleRequestGyroPermission();
+      }
+      try {
+        localStorage.setItem(STEER_MODE_STORAGE_KEY, next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, [hapticsEnabled, handleRequestGyroPermission]);
 
-  const handleToggleHaptics = () => {
-    const next = !hapticsEnabled;
-    setHapticsEnabled(next);
-    try {
-      localStorage.setItem(HAPTICS_STORAGE_KEY, next ? '1' : '0');
-    } catch {
-      // ignore
-    }
-    if (next) {
-      triggerHaptic(true, 16);
-    }
-  };
+  const handleToggleHaptics = useCallback(() => {
+    setHapticsEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(HAPTICS_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      if (next) {
+        triggerHaptic(true, 16);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleDrawer = useCallback(() => {
+    triggerHaptic(hapticsEnabled, 10);
+    setDrawerOpen((prev) => !prev);
+  }, [hapticsEnabled]);
 
   const handleEnterFullscreen = async () => {
     triggerHaptic(hapticsEnabled, 12);
@@ -205,10 +342,13 @@ export const MobileHUD: React.FC<MobileHUDProps> = ({
     }
   };
 
-  const fireAction = (action: InputAction) => {
-    triggerHaptic(hapticsEnabled, 12);
-    onAction(action);
-  };
+  const fireAction = useCallback(
+    (action: InputAction) => {
+      triggerHaptic(hapticsEnabled, 12);
+      onAction(action);
+    },
+    [hapticsEnabled, onAction]
+  );
 
   if (garageOpen || telemetry.isPhotoMode) {
     return null;
@@ -266,17 +406,6 @@ export const MobileHUD: React.FC<MobileHUDProps> = ({
   const isRedline = rpmNorm > 0.89;
   const litSegments = Math.round(rpmNorm * RPM_SEGMENTS);
   const isManual = tuning.transmission === 'MANUAL';
-
-  const steerIcon =
-    steerMode === 'buttons' ? (
-      <Gamepad2 size={15} />
-    ) : steerMode === 'slider' ? (
-      <MoveHorizontal size={15} />
-    ) : (
-      <Smartphone size={15} />
-    );
-  const steerShortLabel =
-    steerMode === 'buttons' ? 'PAD' : steerMode === 'slider' ? 'SLD' : 'TILT';
 
   return (
     <div className="apex-mobile-hud">
@@ -376,92 +505,17 @@ export const MobileHUD: React.FC<MobileHUDProps> = ({
 
         {/* Top-Right: >=44x44 Quick Buttons + Expandable Menu Drawer */}
         <div className="apex-top-right">
-          <div className="apex-carbon-glass apex-quick-actions">
-            <button
-              type="button"
-              className={`apex-mobile-btn ${steerMode === 'gyro' ? 'is-cyan' : ''}`}
-              onClick={handleCycleSteerMode}
-              aria-label={`Steer mode ${steerMode}`}
-              title="Cycle Steering Mode (Pad / Slider / Tilt)"
-            >
-              {steerIcon}
-              <span className="apex-mobile-btn-label">{steerShortLabel}</span>
-            </button>
-
-            <button
-              type="button"
-              className={`apex-mobile-btn ${hapticsEnabled ? 'is-active' : ''}`}
-              onClick={handleToggleHaptics}
-              aria-label={hapticsEnabled ? 'Mute Haptics' : 'Enable Haptics'}
-              aria-pressed={hapticsEnabled}
-              title="Toggle Haptic Feedback"
-            >
-              <Vibrate size={15} />
-              <span className="apex-mobile-btn-label">{hapticsEnabled ? 'VIB' : 'OFF'}</span>
-            </button>
-
-            <button
-              type="button"
-              className="apex-mobile-btn"
-              onClick={() => fireAction('cycleCamera')}
-              aria-label="Cycle Camera"
-              title="Cycle Camera"
-            >
-              <Camera size={15} />
-              <span className="apex-mobile-btn-label">CAM</span>
-            </button>
-
-            <button
-              type="button"
-              className={`apex-mobile-btn apex-mobile-btn-hide-xs ${
-                telemetry.headlightsOn ? 'is-active' : ''
-              }`}
-              onClick={() => fireAction('toggleLights')}
-              aria-label="Toggle Headlights"
-              aria-pressed={telemetry.headlightsOn}
-              title="Headlights"
-            >
-              <Lightbulb size={15} />
-              <span className="apex-mobile-btn-label">LIT</span>
-            </button>
-
-            <button
-              type="button"
-              className="apex-mobile-btn apex-mobile-btn-hide-xs"
-              onClick={() => fireAction('cycleTimeWeather')}
-              aria-label="Cycle Time and Weather"
-              title="Cycle Time & Weather"
-            >
-              {world.weather === 'rain' ? <CloudRain size={15} /> : <Sun size={15} />}
-              <span className="apex-mobile-btn-label">SKY</span>
-            </button>
-
-            <button
-              type="button"
-              className="apex-mobile-btn apex-mobile-btn-hide-xs"
-              onClick={() => fireAction('resetCar')}
-              aria-label="Reset Car"
-              title="Pit Reset"
-            >
-              <RotateCcw size={15} />
-              <span className="apex-mobile-btn-label">RST</span>
-            </button>
-
-            <button
-              type="button"
-              className={`apex-mobile-btn ${drawerOpen ? 'is-active' : ''}`}
-              onClick={() => {
-                triggerHaptic(hapticsEnabled, 10);
-                setDrawerOpen((prev) => !prev);
-              }}
-              aria-label="Toggle Menu Drawer"
-              aria-expanded={drawerOpen}
-              title="More Controls"
-            >
-              {drawerOpen ? <X size={16} /> : <Menu size={16} />}
-              <span className="apex-mobile-btn-label">MENU</span>
-            </button>
-          </div>
+          <MobileQuickActions
+            steerMode={steerMode}
+            hapticsEnabled={hapticsEnabled}
+            headlightsOn={telemetry.headlightsOn}
+            weather={world.weather}
+            drawerOpen={drawerOpen}
+            onCycleSteerMode={handleCycleSteerMode}
+            onToggleHaptics={handleToggleHaptics}
+            onAction={fireAction}
+            onToggleDrawer={handleToggleDrawer}
+          />
 
           {drawerOpen && (
             <>
@@ -590,7 +644,7 @@ export const MobileHUD: React.FC<MobileHUDProps> = ({
       {/* BOTTOM MULTI-TOUCH DRIVING CONTROLS */}
       <TouchControls
         steerMode={steerMode}
-        nitrousPct={telemetry.nitrousPct}
+        nitrousPct={Math.round(telemetry.nitrousPct)}
         nitrousActive={telemetry.nitrousActive}
         hapticsEnabled={hapticsEnabled}
         gyroController={gyroController}
@@ -602,3 +656,5 @@ export const MobileHUD: React.FC<MobileHUDProps> = ({
     </div>
   );
 };
+
+export const MobileHUD = React.memo(MobileHUDImpl);

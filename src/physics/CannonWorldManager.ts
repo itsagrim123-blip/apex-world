@@ -21,7 +21,7 @@ export interface CannonWorldManagerOptions {
 /**
  * Owns the `cannon-es` physics `World`, `SAPBroadphase`, tuned solver, surface/wheel
  * `ContactMaterial` matrix, zero-allocation road-deck seam normal smoothing, fixed-timestep
- * stepping (`1 / 120`, `maxSubSteps = 5`), and Floating-Origin body rebasing.
+ * stepping (`1 / 90`, `maxSubSteps = 3`, clamped `dt <= 0.05`), and Floating-Origin body rebasing.
  */
 export class CannonWorldManager {
   public readonly world: CANNON.World;
@@ -72,7 +72,7 @@ export class CannonWorldManager {
 
     this.world = new CANNON.World({
       gravity: new CANNON.Vec3(0, gravityY, 0),
-      allowSleep: false,
+      allowSleep: true,
     });
     this.broadphase = new CANNON.SAPBroadphase(this.world);
     // Road corridor streams predominantly along Z
@@ -278,22 +278,23 @@ export class CannonWorldManager {
   }
 
   /**
-   * Steps the physics world using fixed timestep `1 / 120` and `maxSubSteps = 5`.
-   * Pass `dtSeconds` to accumulate variable frame time cleanly, or omit for an exact single
-   * fixed step (`1 / 120`). Zero heap allocations per step.
+   * Steps the physics world using fixed timestep `1 / 90` and `maxSubSteps = 3`.
+   * Pass `dtSeconds` to accumulate variable frame time cleanly (clamped `<= 0.05`s), or omit for
+   * an exact single fixed step (`1 / 90`). Zero heap allocations per step.
    */
   public step(dtSeconds?: number): void {
     if (dtSeconds === undefined) {
       this.world.step(this.fixedTimeStep);
       return;
     }
-    const clampedDt = clamp(dtSeconds, 0, 0.1);
+    if (!Number.isFinite(dtSeconds)) return;
+    const clampedDt = clamp(dtSeconds, 0, 0.05);
     if (clampedDt <= 0) return;
     this.world.step(this.fixedTimeStep, clampedDt, this.maxSubSteps);
   }
 
   /**
-   * Executes an exact integer count of fixed `1 / 120` substeps deterministically.
+   * Executes an exact integer count of fixed `1 / 90` substeps deterministically.
    */
   public stepFixed(subSteps = 1): void {
     const count = Math.max(0, Math.floor(subSteps));
@@ -311,6 +312,7 @@ export class CannonWorldManager {
     const sx = shift.x;
     const sy = shift.y;
     const sz = shift.z;
+    if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz)) return;
     if (sx === 0 && sy === 0 && sz === 0) return;
 
     const bodies = this.world.bodies;

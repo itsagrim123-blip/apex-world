@@ -381,6 +381,8 @@ export class MountainHorizonSystem {
       });
 
       const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = false;
+      mesh.receiveShadow = true;
       mesh.frustumCulled = false;
       mesh.renderOrder = -2 + i * 0.1;
       this.container.add(mesh);

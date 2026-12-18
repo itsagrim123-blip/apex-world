@@ -1,6 +1,9 @@
 import * as THREE from 'three';
+import { PERF_BUDGET } from '../../core/PerfAndLookSpec';
 
 export interface PlanarReflectionOptions {
+  /** Whether the planar scene re-render pass is enabled (defaults to PERF_BUDGET.desktop.usePlanarSceneRerender = false). */
+  enabled?: boolean;
   /** Render target resolution multiplier relative to renderer drawing buffer (default: 0.5). */
   resolutionScale?: number;
   /** Oblique near-plane bias in meters to avoid clipping curbs/tires on curved/banked roads (default: 0.12). */
@@ -15,11 +18,15 @@ export interface PlanarReflectionOptions {
  * Half-resolution planar reflection render pass mirrored across the active road plane.
  * Floating-Origin safe: recomputes `virtualCamera` and `textureMatrix` from current
  * rebased world coordinates every frame.
+ * Honors `enabled` (defaulting to `PERF_BUDGET.desktop.usePlanarSceneRerender = false`)
+ * with lazy FBO allocation and a 1x1 fallback texture so shader bindings never break or leak FBOs.
  */
 export class PlanarReflectionPass {
   public readonly textureMatrix = new THREE.Matrix4();
+  public enabled: boolean;
 
-  private renderTarget: THREE.WebGLRenderTarget;
+  private renderTarget: THREE.WebGLRenderTarget | null = null;
+  private readonly fallbackTexture: THREE.DataTexture;
   private resolutionScale: number;
   private readonly clipBias: number;
   private targetWidth: number;
@@ -40,28 +47,55 @@ export class PlanarReflectionPass {
   private readonly prevVisibleFlags: boolean[] = [];
 
   constructor(options: PlanarReflectionOptions = {}) {
+    this.enabled = options.enabled ?? PERF_BUDGET.desktop.usePlanarSceneRerender;
     this.resolutionScale = THREE.MathUtils.clamp(options.resolutionScale ?? 0.5, 0.2, 1.0);
     this.clipBias = options.clipBias ?? 0.12;
     this.targetWidth = Math.max(64, Math.round(options.initialWidth ?? 640));
     this.targetHeight = Math.max(64, Math.round(options.initialHeight ?? 360));
 
-    this.renderTarget = new THREE.WebGLRenderTarget(this.targetWidth, this.targetHeight, {
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      format: THREE.RGBAFormat,
-      type: THREE.HalfFloatType,
-      depthBuffer: true,
-      stencilBuffer: false,
-      generateMipmaps: false,
-    });
-    this.renderTarget.texture.name = 'planarReflectionMap';
+    const blackPixel = new Uint8Array([0, 0, 0, 255]);
+    this.fallbackTexture = new THREE.DataTexture(blackPixel, 1, 1, THREE.RGBAFormat);
+    this.fallbackTexture.minFilter = THREE.LinearFilter;
+    this.fallbackTexture.magFilter = THREE.LinearFilter;
+    this.fallbackTexture.needsUpdate = true;
+    this.fallbackTexture.name = 'planarReflectionFallback';
+
+    if (this.enabled) {
+      this.ensureRenderTarget();
+    }
+  }
+
+  private ensureRenderTarget(): THREE.WebGLRenderTarget {
+    if (!this.renderTarget) {
+      this.renderTarget = new THREE.WebGLRenderTarget(this.targetWidth, this.targetHeight, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+        type: THREE.HalfFloatType,
+        depthBuffer: true,
+        stencilBuffer: false,
+        generateMipmaps: false,
+      });
+      this.renderTarget.texture.name = 'planarReflectionMap';
+    }
+    return this.renderTarget;
+  }
+
+  public setEnabled(enabled: boolean): void {
+    if (this.enabled === enabled) return;
+    this.enabled = enabled;
+    if (!enabled && this.renderTarget) {
+      this.renderTarget.dispose();
+      this.renderTarget = null;
+    }
   }
 
   /**
    * Reflection render target texture sampled by WetAsphaltShader (`uReflectionMap`).
+   * Safely returns a 1x1 fallback texture when disabled so shader bindings never break.
    */
   public get texture(): THREE.Texture {
-    return this.renderTarget.texture;
+    return this.enabled && this.renderTarget ? this.renderTarget.texture : this.fallbackTexture;
   }
 
   /**
@@ -86,13 +120,18 @@ export class PlanarReflectionPass {
     reflectNormal: THREE.Vector3,
     objectsToHide: ReadonlyArray<THREE.Object3D> = []
   ): void {
+    if (!this.enabled) {
+      return;
+    }
+
+    const rt = this.ensureRenderTarget();
     renderer.getDrawingBufferSize(this.drawSize);
     const desiredW = Math.max(64, Math.round(this.drawSize.x * this.resolutionScale));
     const desiredH = Math.max(64, Math.round(this.drawSize.y * this.resolutionScale));
     if (desiredW !== this.targetWidth || desiredH !== this.targetHeight) {
       this.targetWidth = desiredW;
       this.targetHeight = desiredH;
-      this.renderTarget.setSize(desiredW, desiredH);
+      rt.setSize(desiredW, desiredH);
     }
 
     sourceCamera.updateMatrixWorld();
@@ -189,7 +228,7 @@ export class PlanarReflectionPass {
     try {
       renderer.xr.enabled = false;
       renderer.shadowMap.autoUpdate = false;
-      renderer.setRenderTarget(this.renderTarget);
+      renderer.setRenderTarget(rt);
       renderer.state.buffers.depth.setMask(true);
       renderer.clear(true, true, false);
       renderer.render(scene, this.virtualCamera);
@@ -209,7 +248,11 @@ export class PlanarReflectionPass {
   }
 
   public dispose(): void {
-    this.renderTarget.dispose();
+    if (this.renderTarget) {
+      this.renderTarget.dispose();
+      this.renderTarget = null;
+    }
+    this.fallbackTexture.dispose();
   }
 }
 

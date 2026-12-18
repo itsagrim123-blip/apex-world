@@ -1,5 +1,6 @@
 import { BlendFunction, Effect, EffectAttribute } from 'postprocessing';
 import * as THREE from 'three';
+import { LOOK_SPEC } from '../../core/PerfAndLookSpec';
 import type { ColorLutPreset } from '../../types/sim';
 
 export const COLOR_LUT_INDEX: Record<ColorLutPreset, number> = {
@@ -21,6 +22,7 @@ uniform float uLutPreset;
 uniform float uLutFrom;
 uniform float uLutMix;
 uniform float uContrast;
+uniform float uSaturation;
 uniform float uExposureBias;
 uniform float uExposureScale;
 
@@ -72,11 +74,12 @@ vec3 fgAdjustSat(vec3 c, float sat) {
 }
 
 vec3 fgApplyContrast(vec3 c, float contrastVal) {
-  float pivot = 0.46;
+  float pivot = 0.45;
   vec3 shifted = (c - pivot) * contrastVal + pivot;
-  // Soft filmic toe & highlight roll-off to prevent harsh clipping
+  // Preserve crisp sunlit clearcoat & highlights up to 0.96, rolling off only near-clipping overshoot
   vec3 softToe = max(shifted, vec3(0.0));
-  vec3 shoulder = softToe / (1.0 + max(softToe - 0.86, vec3(0.0)) * 0.42);
+  vec3 over = max(softToe - 0.96, vec3(0.0));
+  vec3 shoulder = min(softToe, vec3(0.96)) + over / (1.0 + over * 0.65);
   return clamp(shoulder, 0.0, 1.0);
 }
 
@@ -87,13 +90,9 @@ vec3 fgEvaluateLut(vec3 c, float presetIdx) {
   float highW = smoothstep(0.42, 0.96, luma);
 
   if (presetIdx < 0.5) {
-    // 0: natural_filmic - balanced contrast, gentle highlight roll-off
-    vec3 outCol = fgApplyContrast(c, 1.03);
-    outCol *= mix(vec3(0.988, 0.996, 1.012), vec3(1.014, 1.004, 0.986), highW);
-    outCol = fgAdjustSat(outCol, 1.04);
-    // Natural highlight roll-off above 0.84
-    vec3 hi = max(outCol - 0.84, vec3(0.0));
-    outCol = min(outCol, vec3(0.84)) + hi / (1.0 + hi * 1.15);
+    // 0: natural_filmic - crisp split-tone clarity preserving sunlit highlights & rich shadows
+    vec3 outCol = c * mix(vec3(0.985, 0.995, 1.015), vec3(1.015, 1.005, 0.988), highW);
+    outCol = max(outCol - vec3(0.004) * shadowW, vec3(0.0));
     return clamp(outCol, 0.0, 1.0);
   }
 
@@ -103,8 +102,8 @@ vec3 fgEvaluateLut(vec3 c, float presetIdx) {
     vec3 splitShadow = shadowLift * mix(vec3(1.0), vec3(0.89, 0.96, 1.03), shadowW * 0.62);
     vec3 warmMid = splitShadow * mix(vec3(1.0), vec3(1.03, 0.995, 0.94), midW * 0.68);
     vec3 goldenHigh = warmMid * mix(vec3(1.0), vec3(1.10, 1.01, 0.85), highW * 0.85);
-    vec3 graded = fgApplyContrast(goldenHigh, 1.07);
-    return fgAdjustSat(graded, 1.12);
+    vec3 graded = fgApplyContrast(goldenHigh, 1.02);
+    return fgAdjustSat(graded, 1.07);
   }
 
   if (presetIdx < 2.5) {
@@ -113,8 +112,8 @@ vec3 fgEvaluateLut(vec3 c, float presetIdx) {
     vec3 coolShadows = c * mix(vec3(1.0), vec3(0.82, 0.98, 1.14), shadowW * 0.72 * (1.0 - warmthMask * 0.8));
     vec3 steelMids = coolShadows * mix(vec3(1.0), vec3(0.93, 0.98, 1.06), midW * 0.55 * (1.0 - warmthMask));
     // Boost saturation selectively on neon amber/crimson highlights
-    vec3 neonBoost = fgAdjustSat(steelMids, 1.05 + warmthMask * 0.34);
-    vec3 graded = fgApplyContrast(neonBoost, 1.09);
+    vec3 neonBoost = fgAdjustSat(steelMids, 1.01 + warmthMask * 0.30);
+    vec3 graded = fgApplyContrast(neonBoost, 1.03);
     // Crisp deep black point
     graded = max(graded - vec3(0.006, 0.004, 0.002) * shadowW, vec3(0.0));
     return clamp(graded, 0.0, 1.0);
@@ -122,10 +121,10 @@ vec3 fgEvaluateLut(vec3 c, float presetIdx) {
 
   // 3: motorsport_broadcast - high clarity, neutral daylight punch
   vec3 neutralClean = pow(clamp(c, 0.0, 1.0), vec3(0.98, 0.985, 0.99));
-  vec3 punch = fgApplyContrast(neutralClean, 1.12);
+  vec3 punch = fgApplyContrast(neutralClean, 1.06);
   // Subtle micro-clarity boost in midtones without crushing darks
   punch = clamp(punch + (punch - vec3(luma)) * (0.08 * midW), 0.0, 1.0);
-  return fgAdjustSat(punch, 1.14);
+  return fgAdjustSat(punch, 1.09);
 }
 
 void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
@@ -141,6 +140,7 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
   }
 
   graded = fgApplyContrast(graded, clamp(uContrast, 0.65, 1.6));
+  graded = fgAdjustSat(graded, clamp(uSaturation, 0.5, 1.6));
   vec3 outLinear = fgSRGBToLinear(graded);
   outputColor = vec4(outLinear, inputColor.a);
 }
@@ -149,6 +149,7 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
 export interface FilmicGradeParams {
   colorLut: ColorLutPreset;
   contrast: number;
+  saturation?: number;
   exposureBias: number;
   exposureScale: number;
 }
@@ -170,9 +171,10 @@ export class FilmicGradeEffect extends Effect {
         ['uLutPreset', new THREE.Uniform(0)],
         ['uLutFrom', new THREE.Uniform(0)],
         ['uLutMix', new THREE.Uniform(1)],
-        ['uContrast', new THREE.Uniform(1.0)],
+        ['uContrast', new THREE.Uniform(LOOK_SPEC.postProcessing.gradeContrast)],
+        ['uSaturation', new THREE.Uniform(LOOK_SPEC.postProcessing.gradeSaturation)],
         ['uExposureBias', new THREE.Uniform(0.0)],
-        ['uExposureScale', new THREE.Uniform(0.62)],
+        ['uExposureScale', new THREE.Uniform(LOOK_SPEC.postProcessing.toneMappingExposure)],
       ]),
     });
   }
@@ -210,6 +212,9 @@ export class FilmicGradeEffect extends Effect {
     }
     if (params.contrast !== undefined) {
       this.uniforms.get('uContrast')!.value = THREE.MathUtils.clamp(params.contrast, 0.65, 1.6);
+    }
+    if (params.saturation !== undefined) {
+      this.uniforms.get('uSaturation')!.value = THREE.MathUtils.clamp(params.saturation, 0.5, 1.6);
     }
     if (params.exposureBias !== undefined) {
       this.uniforms.get('uExposureBias')!.value = THREE.MathUtils.clamp(

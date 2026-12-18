@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { normalizeMaterialTextureSpaces } from '../core/PerfAndLookSpec';
 import { fixPlayerCarMesh } from '../engine/car/CarMeshFixer';
 
 export interface LoadedCustomCar {
@@ -65,11 +66,15 @@ export async function loadCustomGlbCar(file: File): Promise<LoadedCustomCar> {
       const mesh = obj as THREE.Mesh;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (m) normalizeMaterialTextureSpaces(m);
+      }
     }
   });
 
   wrapper.add(model);
-  fixPlayerCarMesh(wrapper, { isCustomGlb: true });
+  fixPlayerCarMesh(wrapper, { isCustomGlb: true, disposeReplacedGeometries: true });
 
   return {
     group: wrapper,

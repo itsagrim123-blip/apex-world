@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LOOK_SPEC, PERF_BUDGET, normalizeMaterialTextureSpaces } from '../../core/PerfAndLookSpec';
 import { WorldEnvironmentState } from '../WorldEnvironmentState';
 import { CloudNoiseGenerator } from './CloudNoiseGenerator';
 import {
@@ -13,8 +14,10 @@ export interface VolumetricCloudSystemOptions {
   initialWidth?: number;
   /** Initial viewport height before first resize/render (default: 720). */
   initialHeight?: number;
-  /** Adaptive raymarch step budget clamped strictly to [32, 48] (default: 40). */
+  /** Adaptive raymarch step budget clamped strictly to [16, 22] (default: 22). */
   maxSteps?: number;
+  /** Optional FBO resolution scale (default: PERF_BUDGET.desktop.cloudFboScale = 0.42). */
+  fboScale?: number;
 }
 
 export interface VolumetricCloudDebugStats {
@@ -66,7 +69,7 @@ export class VolumetricCloudSystem {
   private pingPongIdx = 0;
   private halfWidth: number;
   private halfHeight: number;
-  private fboScale = 0.5;
+  private fboScale = PERF_BUDGET.desktop.cloudFboScale;
   private viewportWidth: number;
   private viewportHeight: number;
   private maxSteps: number;
@@ -99,9 +102,16 @@ export class VolumetricCloudSystem {
     const initH = Math.max(128, Math.floor(options.initialHeight ?? 720));
     this.viewportWidth = initW;
     this.viewportHeight = initH;
+    if (options.fboScale !== undefined) {
+      this.fboScale = THREE.MathUtils.clamp(options.fboScale, 0.25, 0.55);
+    }
     this.halfWidth = Math.max(64, Math.floor(initW * this.fboScale));
     this.halfHeight = Math.max(64, Math.floor(initH * this.fboScale));
-    this.maxSteps = THREE.MathUtils.clamp(Math.round(options.maxSteps ?? 40), 16, 48);
+    this.maxSteps = THREE.MathUtils.clamp(
+      Math.round(options.maxSteps ?? PERF_BUDGET.desktop.cloudMaxSteps),
+      PERF_BUDGET.mobile.cloudMaxSteps,
+      PERF_BUDGET.desktop.cloudMaxSteps
+    );
 
     this.noise = new CloudNoiseGenerator();
 
@@ -129,6 +139,8 @@ export class VolumetricCloudSystem {
         uSunColor: env.uSunColor,
         uSkyZenithColor: env.uSkyZenithColor,
         uSkyHorizonColor: env.uSkyHorizonColor,
+        uCloudUnderColor: { value: new THREE.Color(LOOK_SPEC.goldenHour.cloudUnderColorHex) },
+        uCloudSilverColor: { value: new THREE.Color(LOOK_SPEC.goldenHour.cloudSilverColorHex) },
         uCloudCoverage: env.uCloudCoverage,
         uCloudDensity: env.uCloudDensity,
         uCloudAltitudeMin: env.uCloudAltitudeMin,
@@ -185,6 +197,8 @@ export class VolumetricCloudSystem {
     this.cloudCompositeMesh.name = 'VolumetricCloudSkyShell';
     this.cloudCompositeMesh.frustumCulled = false;
     this.cloudCompositeMesh.renderOrder = -9;
+    normalizeMaterialTextureSpaces(this.raymarchMat);
+    normalizeMaterialTextureSpaces(this.compositeMat);
   }
 
   public setEnabled(enabled: boolean): void {
@@ -197,7 +211,11 @@ export class VolumetricCloudSystem {
   }
 
   public setMaxSteps(steps: number): void {
-    this.maxSteps = THREE.MathUtils.clamp(Math.round(steps), 16, 48);
+    this.maxSteps = THREE.MathUtils.clamp(
+      Math.round(steps),
+      PERF_BUDGET.mobile.cloudMaxSteps,
+      PERF_BUDGET.desktop.cloudMaxSteps
+    );
     this.raymarchMat.uniforms.uMaxSteps.value = this.maxSteps;
   }
 
@@ -210,7 +228,7 @@ export class VolumetricCloudSystem {
   ): void {
     this.setEnabled(enabled);
     if (!enabled) return;
-    this.fboScale = THREE.MathUtils.clamp(fboScale, 0.25, 0.65);
+    this.fboScale = THREE.MathUtils.clamp(fboScale, 0.25, 0.55);
     this.setMaxSteps(maxSteps);
     if (viewportW !== undefined && viewportH !== undefined) {
       this.viewportWidth = Math.max(128, Math.floor(viewportW));
@@ -307,13 +325,13 @@ export class VolumetricCloudSystem {
     this.cloudCompositeMesh.visible = true;
     this.ensureTargetPrecision(renderer);
 
-    // Sync half-res target cleanly with actual WebGL drawing buffer dimensions
+    // Sync scaled FBO target cleanly with actual WebGL drawing buffer dimensions * this.fboScale
     renderer.getDrawingBufferSize(this.tmpDrawSize);
     if (this.tmpDrawSize.x > 0 && this.tmpDrawSize.y > 0) {
-      const targetHalfW = Math.max(64, Math.floor(this.tmpDrawSize.x * 0.5));
-      const targetHalfH = Math.max(64, Math.floor(this.tmpDrawSize.y * 0.5));
-      if (targetHalfW !== this.halfWidth || targetHalfH !== this.halfHeight) {
-        this.applyHalfResSize(targetHalfW, targetHalfH);
+      const targetScaledW = Math.max(64, Math.floor(this.tmpDrawSize.x * this.fboScale));
+      const targetScaledH = Math.max(64, Math.floor(this.tmpDrawSize.y * this.fboScale));
+      if (targetScaledW !== this.halfWidth || targetScaledH !== this.halfHeight) {
+        this.applyHalfResSize(targetScaledW, targetScaledH);
       }
     }
 
@@ -344,7 +362,7 @@ export class VolumetricCloudSystem {
     } else {
       (uRay.uOriginShiftDelta.value as THREE.Vector3).copy(this.pendingOriginShift);
       const safeDt = THREE.MathUtils.clamp(dt, 0.001, 0.1);
-      uRay.uTemporalBlend.value = THREE.MathUtils.clamp(1.0 - Math.exp(-safeDt * 9.0), 0.09, 0.48);
+      uRay.uTemporalBlend.value = THREE.MathUtils.clamp(1.0 - Math.exp(-safeDt * 7.5), 0.08, 0.42);
     }
 
     this.frameIndex = (this.frameIndex + 1) & 0x7fffffff;

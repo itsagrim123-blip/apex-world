@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LOOK_SPEC, normalizeMaterialTextureSpaces } from '../../core/PerfAndLookSpec';
 import { WorldEnvironmentState } from '../WorldEnvironmentState';
 
 export type TreeSpeciesId =
@@ -17,6 +18,8 @@ export interface TreeArchetype {
   trunkMaterial: THREE.MeshStandardMaterial;
   canopyGeometry: THREE.BufferGeometry | null;
   canopyMaterial: THREE.MeshStandardMaterial | null;
+  proxyTrunkGeometry: THREE.BufferGeometry;
+  proxyCanopyGeometry: THREE.BufferGeometry | null;
   boundingRadius: number;
   baseHeightM: number;
 }
@@ -730,6 +733,193 @@ function buildLeafCard(params: {
   return geo;
 }
 
+export function smoothSphericalCanopyNormals(
+  geo: THREE.BufferGeometry,
+  crownCenter?: THREE.Vector3
+): void {
+  const posAttr = geo.getAttribute('position');
+  if (!posAttr || posAttr.count === 0) return;
+
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  if (crownCenter) {
+    cx = crownCenter.x;
+    cy = crownCenter.y;
+    cz = crownCenter.z;
+  } else {
+    if (!geo.boundingBox) geo.computeBoundingBox();
+    const bb = geo.boundingBox!;
+    cx = (bb.min.x + bb.max.x) * 0.5;
+    cy = bb.min.y + (bb.max.y - bb.min.y) * 0.42;
+    cz = (bb.min.z + bb.max.z) * 0.5;
+  }
+
+  let normAttr = geo.getAttribute('normal') as THREE.BufferAttribute | undefined;
+  if (!normAttr || normAttr.count !== posAttr.count) {
+    normAttr = new THREE.BufferAttribute(new Float32Array(posAttr.count * 3), 3);
+    geo.setAttribute('normal', normAttr);
+  }
+
+  for (let i = 0; i < posAttr.count; i++) {
+    const dx = posAttr.getX(i) - cx;
+    const dy = (posAttr.getY(i) - cy) * 1.12 + 0.58;
+    const dz = posAttr.getZ(i) - cz;
+    const len = Math.hypot(dx, dy, dz);
+    if (len > 1e-5) {
+      const inv = 1 / len;
+      normAttr.setXYZ(i, dx * inv, dy * inv, dz * inv);
+    } else {
+      normAttr.setXYZ(i, 0, 1, 0);
+    }
+  }
+  normAttr.needsUpdate = true;
+}
+
+/**
+ * Builds a low-poly (<30 tri) cross-card / tiered proxy canopy LOD for distant trees & mobile.
+ */
+function buildProxyCrownCards(params: {
+  baseY: number;
+  topY: number;
+  bottomWidth: number;
+  topWidth: number;
+  crownCenter: THREE.Vector3;
+  verticalCards?: number;
+  horizontalSkirts?: number;
+  offsetX?: number;
+  offsetZ?: number;
+}): THREE.BufferGeometry {
+  const {
+    baseY,
+    topY,
+    bottomWidth,
+    topWidth,
+    crownCenter,
+    verticalCards = 3,
+    horizontalSkirts = 1,
+    offsetX = 0,
+    offsetZ = 0,
+  } = params;
+
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const uv: number[] = [];
+  const mask: number[] = [];
+  const phase: number[] = [];
+  const idx: number[] = [];
+
+  for (let c = 0; c < verticalCards; c++) {
+    const yaw = (c / verticalCards) * Math.PI;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const baseV = pos.length / 3;
+    const hbw = bottomWidth * 0.5;
+    const htw = topWidth * 0.5;
+    const ph = (c * 0.31) % 1.0;
+
+    pos.push(
+      offsetX - cosY * hbw, baseY, offsetZ - sinY * hbw,
+      offsetX + cosY * hbw, baseY, offsetZ + sinY * hbw,
+      offsetX - cosY * htw, topY, offsetZ - sinY * htw,
+      offsetX + cosY * htw, topY, offsetZ + sinY * htw
+    );
+    uv.push(0, 0, 1, 0, 0, 1, 1, 1);
+    mask.push(0.35, 0.35, 1.0, 1.0);
+    phase.push(ph, ph, ph, ph);
+    norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+    idx.push(baseV, baseV + 1, baseV + 2, baseV + 1, baseV + 3, baseV + 2);
+  }
+
+  for (let s = 0; s < horizontalSkirts; s++) {
+    const t = horizontalSkirts === 1 ? 0.45 : 0.25 + (s / (horizontalSkirts - 1)) * 0.45;
+    const y = THREE.MathUtils.lerp(baseY, topY, t);
+    const hw = THREE.MathUtils.lerp(bottomWidth, topWidth, t) * 0.46;
+    const drop = hw * 0.18;
+    const ang = s * 0.785;
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+    const baseV = pos.length / 3;
+    const ph = (0.5 + s * 0.27) % 1.0;
+
+    const corners: Array<[number, number]> = [
+      [-hw, -hw],
+      [hw, -hw],
+      [-hw, hw],
+      [hw, hw],
+    ];
+    for (let k = 0; k < 4; k++) {
+      const lx = corners[k][0];
+      const lz = corners[k][1];
+      const rx = lx * cosA - lz * sinA;
+      const rz = lx * sinA + lz * cosA;
+      pos.push(offsetX + rx, y - drop, offsetZ + rz);
+      norm.push(0, 1, 0);
+      mask.push(0.45 + t * 0.55);
+      phase.push(ph);
+    }
+    uv.push(0, 0, 1, 0, 0, 1, 1, 1);
+    idx.push(baseV, baseV + 1, baseV + 2, baseV + 1, baseV + 3, baseV + 2);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('aCanopyMask', new THREE.Float32BufferAttribute(mask, 1));
+  geo.setAttribute('aLeafPhase', new THREE.Float32BufferAttribute(phase, 1));
+  geo.setIndex(idx);
+  smoothSphericalCanopyNormals(geo, crownCenter);
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function buildProxyPalmCanopy(topPos: THREE.Vector3): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const uv: number[] = [];
+  const mask: number[] = [];
+  const phase: number[] = [];
+  const idx: number[] = [];
+
+  const frondCount = 6;
+  for (let f = 0; f < frondCount; f++) {
+    const ang = (f / frondCount) * Math.PI * 2 + 0.2;
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+    const px = -sinA;
+    const pz = cosA;
+    const len = 3.5;
+    const hw = 0.85;
+    const tipY = topPos.y - 0.65 + (f % 2) * 0.9;
+    const baseV = pos.length / 3;
+    const ph = (f * 0.17) % 1.0;
+
+    pos.push(
+      topPos.x - px * hw * 0.4, topPos.y + 0.1, topPos.z - pz * hw * 0.4,
+      topPos.x + px * hw * 0.4, topPos.y + 0.1, topPos.z + pz * hw * 0.4,
+      topPos.x + cosA * len - px * hw, tipY, topPos.z + sinA * len - pz * hw,
+      topPos.x + cosA * len + px * hw, tipY, topPos.z + sinA * len + pz * hw
+    );
+    uv.push(0, 0, 1, 0, 0, 1, 1, 1);
+    mask.push(0.75, 0.75, 1.0, 1.0);
+    phase.push(ph, ph, ph, ph);
+    norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+    idx.push(baseV, baseV + 1, baseV + 2, baseV + 1, baseV + 3, baseV + 2);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('aCanopyMask', new THREE.Float32BufferAttribute(mask, 1));
+  geo.setAttribute('aLeafPhase', new THREE.Float32BufferAttribute(phase, 1));
+  geo.setIndex(idx);
+  smoothSphericalCanopyNormals(geo, new THREE.Vector3(topPos.x, topPos.y + 0.3, topPos.z));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
 export function applyTreeWindMaterialShader(
   mat: THREE.MeshStandardMaterial,
   swayScale: number,
@@ -743,6 +933,7 @@ export function applyTreeWindMaterialShader(
     WorldEnvironmentState.bindUniforms(shader.uniforms);
     shader.uniforms.uSwayScale = { value: swayScale };
     shader.uniforms.uFlutterScale = { value: flutterScale };
+    shader.uniforms.uBacklitStrength = { value: LOOK_SPEC.foliage.foliageBacklitStrength };
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -798,6 +989,7 @@ export function applyTreeWindMaterialShader(
           uniform vec3 uSunDirection;
           uniform vec3 uSunColor;
           uniform float uNightFactor;
+          uniform float uBacklitStrength;
           `
         )
         .replace(
@@ -805,8 +997,12 @@ export function applyTreeWindMaterialShader(
           /* glsl */ `
           #include <emissivemap_fragment>
           vec3 viewDirW = normalize((vec4(normalize(vViewPosition), 0.0) * viewMatrix).xyz);
-          float backlit = pow(max(0.0, dot(viewDirW, -normalize(uSunDirection))), 2.6);
-          totalEmissiveRadiance += diffuseColor.rgb * uSunColor * (backlit * 0.36 * (1.0 - uNightFactor * 0.85));
+          vec3 sunDirW = normalize(uSunDirection);
+          float backlit = pow(max(0.0, dot(viewDirW, -sunDirW)), 2.4);
+          vec3 worldNormEst = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+          float sunWrap = max(0.0, dot(worldNormEst, sunDirW) * 0.5 + 0.5);
+          float sss = (backlit * 0.82 + sunWrap * 0.18) * uBacklitStrength * (1.0 - uNightFactor * 0.85);
+          totalEmissiveRadiance += diffuseColor.rgb * uSunColor * sss;
           `
         );
     }
@@ -909,12 +1105,34 @@ function buildAlpineFir(
     );
   }
 
+  const proxyTrunk = buildTaperedSplineTube({
+    points: [
+      new THREE.Vector3(0, -0.45, 0),
+      new THREE.Vector3(0, totalH * 0.82, 0),
+    ],
+    radiusStart: 0.45,
+    radiusEnd: 0.08,
+    tubularSegments: 1,
+    radialSegments: 5,
+  });
+  const proxyCanopy = buildProxyCrownCards({
+    baseY: 3.4,
+    topY: 16.2,
+    bottomWidth: 8.4,
+    topWidth: 1.4,
+    crownCenter,
+    verticalCards: 3,
+    horizontalSkirts: 2,
+  });
+
   return {
     id: 'alpine_fir',
     trunkGeometry: mergeGeometries(trunkParts),
     trunkMaterial: barkMat,
     canopyGeometry: mergeGeometries(leafParts),
     canopyMaterial: canopyMat,
+    proxyTrunkGeometry: proxyTrunk,
+    proxyCanopyGeometry: proxyCanopy,
     boundingRadius: 5.5,
     baseHeightM: totalH,
   };
@@ -988,12 +1206,36 @@ function buildCoastalCypress(
     }
   }
 
+  const proxyTrunk = buildTaperedSplineTube({
+    points: [
+      new THREE.Vector3(0, -0.45, 0),
+      new THREE.Vector3(-0.6, 3.6, 0.05),
+      new THREE.Vector3(-1.1, 7.2, 0.05),
+    ],
+    radiusStart: 0.48,
+    radiusEnd: 0.14,
+    tubularSegments: 2,
+    radialSegments: 5,
+  });
+  const proxyCanopy = buildProxyCrownCards({
+    baseY: 5.5,
+    topY: 11.4,
+    bottomWidth: 9.2,
+    topWidth: 7.4,
+    crownCenter,
+    verticalCards: 3,
+    horizontalSkirts: 1,
+    offsetX: -0.8,
+  });
+
   return {
     id: 'coastal_cypress',
     trunkGeometry: mergeGeometries(trunkParts),
     trunkMaterial: barkMat,
     canopyGeometry: mergeGeometries(leafParts),
     canopyMaterial: canopyMat,
+    proxyTrunkGeometry: proxyTrunk,
+    proxyCanopyGeometry: proxyCanopy,
     boundingRadius: 6.2,
     baseHeightM: 9.5,
   };
@@ -1067,12 +1309,34 @@ function buildValleyOak(
     }
   }
 
+  const proxyTrunk = buildTaperedSplineTube({
+    points: [
+      new THREE.Vector3(0, -0.45, 0),
+      new THREE.Vector3(0, 5.2, 0),
+    ],
+    radiusStart: 0.56,
+    radiusEnd: 0.24,
+    tubularSegments: 1,
+    radialSegments: 5,
+  });
+  const proxyCanopy = buildProxyCrownCards({
+    baseY: 3.8,
+    topY: 11.4,
+    bottomWidth: 11.0,
+    topWidth: 8.6,
+    crownCenter,
+    verticalCards: 3,
+    horizontalSkirts: 1,
+  });
+
   return {
     id: 'valley_oak',
     trunkGeometry: mergeGeometries(trunkParts),
     trunkMaterial: barkMat,
     canopyGeometry: mergeGeometries(leafParts),
     canopyMaterial: canopyMat,
+    proxyTrunkGeometry: proxyTrunk,
+    proxyCanopyGeometry: proxyCanopy,
     boundingRadius: 6.8,
     baseHeightM: 10.8,
   };
@@ -1143,12 +1407,28 @@ function buildFanPalm(
     );
   }
 
+  const proxyTrunk = buildTaperedSplineTube({
+    points: [
+      new THREE.Vector3(0, -0.45, 0),
+      new THREE.Vector3(0.28, 4.6, 0.08),
+      new THREE.Vector3(0.68, 9.2, 0.2),
+      topPos,
+    ],
+    radiusStart: 0.36,
+    radiusEnd: 0.17,
+    tubularSegments: 3,
+    radialSegments: 5,
+  });
+  const proxyCanopy = buildProxyPalmCanopy(topPos);
+
   return {
     id: 'fan_palm',
     trunkGeometry: mergeGeometries(trunkParts),
     trunkMaterial: barkMat,
     canopyGeometry: mergeGeometries(frondParts),
     canopyMaterial: frondMat,
+    proxyTrunkGeometry: proxyTrunk,
+    proxyCanopyGeometry: proxyCanopy,
     boundingRadius: 4.8,
     baseHeightM: 12.2,
   };
@@ -1213,12 +1493,49 @@ function buildDesertSaguaro(saguaroMat: THREE.MeshStandardMaterial): TreeArchety
     })
   );
 
+  const proxyParts: THREE.BufferGeometry[] = [
+    buildTaperedSplineTube({
+      points: [
+        new THREE.Vector3(0, -0.35, 0),
+        new THREE.Vector3(0, 6.4, 0),
+      ],
+      radiusStart: 0.28,
+      radiusEnd: 0.22,
+      tubularSegments: 1,
+      radialSegments: 5,
+    }),
+    buildTaperedSplineTube({
+      points: [
+        new THREE.Vector3(0.15, 2.5, 0),
+        new THREE.Vector3(0.92, 3.0, 0.14),
+        new THREE.Vector3(0.92, 4.9, 0.14),
+      ],
+      radiusStart: 0.16,
+      radiusEnd: 0.16,
+      tubularSegments: 2,
+      radialSegments: 4,
+    }),
+    buildTaperedSplineTube({
+      points: [
+        new THREE.Vector3(-0.1, 3.2, -0.05),
+        new THREE.Vector3(-0.76, 3.8, -0.2),
+        new THREE.Vector3(-0.74, 5.1, -0.2),
+      ],
+      radiusStart: 0.15,
+      radiusEnd: 0.15,
+      tubularSegments: 2,
+      radialSegments: 4,
+    }),
+  ];
+
   return {
     id: 'desert_saguaro',
     trunkGeometry: mergeGeometries(parts),
     trunkMaterial: saguaroMat,
     canopyGeometry: null,
     canopyMaterial: null,
+    proxyTrunkGeometry: mergeGeometries(proxyParts),
+    proxyCanopyGeometry: null,
     boundingRadius: 2.2,
     baseHeightM: 6.4,
   };
@@ -1283,12 +1600,34 @@ function buildDesertJuniper(
     );
   }
 
+  const proxyTrunk = buildTaperedSplineTube({
+    points: [
+      new THREE.Vector3(0, -0.35, 0),
+      new THREE.Vector3(0, 1.8, 0),
+    ],
+    radiusStart: 0.28,
+    radiusEnd: 0.11,
+    tubularSegments: 1,
+    radialSegments: 4,
+  });
+  const proxyCanopy = buildProxyCrownCards({
+    baseY: 0.6,
+    topY: 3.4,
+    bottomWidth: 4.1,
+    topWidth: 3.2,
+    crownCenter,
+    verticalCards: 3,
+    horizontalSkirts: 0,
+  });
+
   return {
     id: 'desert_juniper',
     trunkGeometry: mergeGeometries(trunkParts),
     trunkMaterial: barkMat,
     canopyGeometry: mergeGeometries(leafParts),
     canopyMaterial: canopyMat,
+    proxyTrunkGeometry: proxyTrunk,
+    proxyCanopyGeometry: proxyCanopy,
     boundingRadius: 3.1,
     baseHeightM: 4.5,
   };
@@ -1367,12 +1706,34 @@ function buildUrbanMaple(
     }
   }
 
+  const proxyTrunk = buildTaperedSplineTube({
+    points: [
+      new THREE.Vector3(0, -0.35, 0),
+      new THREE.Vector3(0, 4.4, 0),
+    ],
+    radiusStart: 0.26,
+    radiusEnd: 0.14,
+    tubularSegments: 1,
+    radialSegments: 5,
+  });
+  const proxyCanopy = buildProxyCrownCards({
+    baseY: 3.4,
+    topY: 9.4,
+    bottomWidth: 8.0,
+    topWidth: 6.4,
+    crownCenter,
+    verticalCards: 3,
+    horizontalSkirts: 1,
+  });
+
   return {
     id: 'urban_maple',
     trunkGeometry: mergeGeometries(trunkParts),
     trunkMaterial: barkMat,
     canopyGeometry: mergeGeometries(leafParts),
     canopyMaterial: canopyMat,
+    proxyTrunkGeometry: proxyTrunk,
+    proxyCanopyGeometry: proxyCanopy,
     boundingRadius: 4.2,
     baseHeightM: 9.2,
   };
@@ -1398,6 +1759,7 @@ export function createTreeLibrary(): TreeLibrarySet {
       roughness: 0.92,
       metalness: 0.0,
     });
+    normalizeMaterialTextureSpaces(m);
     applyTreeWindMaterialShader(m, sway, 0.0, false);
     return m;
   };
@@ -1406,12 +1768,15 @@ export function createTreeLibrary(): TreeLibrarySet {
     const m = new THREE.MeshStandardMaterial({
       map: tex,
       color: tintHex,
-      alphaTest: 0.45,
+      alphaTest: LOOK_SPEC.foliage.canopyAlphaTest,
+      transparent: false,
+      depthWrite: true,
       side: THREE.DoubleSide,
-      roughness: 0.82,
+      roughness: 0.84,
       metalness: 0.0,
-      envMapIntensity: 0.55,
+      envMapIntensity: 0.52,
     });
+    normalizeMaterialTextureSpaces(m);
     applyTreeWindMaterialShader(m, sway, flutter, true);
     return m;
   };
@@ -1481,6 +1846,8 @@ export function createTreeLibrary(): TreeLibrarySet {
       for (const key of Object.keys(archetypes) as TreeSpeciesId[]) {
         archetypes[key].trunkGeometry.dispose();
         archetypes[key].canopyGeometry?.dispose();
+        archetypes[key].proxyTrunkGeometry.dispose();
+        archetypes[key].proxyCanopyGeometry?.dispose();
       }
       for (const m of allMats) m.dispose();
       for (const t of allTex) t.dispose();

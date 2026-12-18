@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LOOK_SPEC, normalizeMaterialTextureSpaces } from '../../core/PerfAndLookSpec';
 
 export interface AutomotiveColorSpec {
   name: string;
@@ -156,10 +157,10 @@ function buildContactShadowTexture(): THREE.CanvasTexture {
 
   // Soft chassis ambient-occlusion shadow + darkened corner patches for tires
   const tirePatches: ReadonlyArray<[number, number, number, number]> = [
-    [0.24, 0.22, 0.09, 0.11],
-    [0.76, 0.22, 0.09, 0.11],
-    [0.24, 0.78, 0.09, 0.11],
-    [0.76, 0.78, 0.09, 0.11],
+    [0.255, 0.23, 0.072, 0.095],
+    [0.745, 0.23, 0.072, 0.095],
+    [0.255, 0.77, 0.072, 0.095],
+    [0.745, 0.77, 0.072, 0.095],
   ];
 
   const smoothstep = (e0: number, e1: number, x: number) => {
@@ -169,35 +170,37 @@ function buildContactShadowTexture(): THREE.CanvasTexture {
 
   for (let y = 0; y < size; y++) {
     const cy = (y + 0.5) / size;
-    const fy = smoothstep(0.02, 0.14, cy) * smoothstep(0.98, 0.86, cy);
+    const fy = smoothstep(0.035, 0.16, cy) * smoothstep(0.965, 0.84, cy);
     for (let x = 0; x < size; x++) {
       const cx = (x + 0.5) / size;
-      const fx = smoothstep(0.03, 0.16, cx) * smoothstep(0.97, 0.84, cx);
+      const fx = smoothstep(0.04, 0.18, cx) * smoothstep(0.96, 0.82, cx);
 
-      const coreDx = Math.abs(cx - 0.5) / 0.36;
-      const coreDy = Math.abs(cy - 0.5) / 0.44;
+      const coreDx = Math.abs(cx - 0.5) / 0.31;
+      const coreDy = Math.abs(cy - 0.5) / 0.41;
       const coreDist = Math.sqrt(coreDx * coreDx + coreDy * coreDy);
-      const bellyAO = Math.pow(Math.max(0, 1 - coreDist * 0.78), 1.45) * 0.82;
+      const bellyAO = Math.pow(Math.max(0, 1 - coreDist * 0.85), 1.55) * 0.88;
 
       let tireDark = 0;
       for (let t = 0; t < tirePatches.length; t++) {
         const [px, py, rx, ry] = tirePatches[t];
         const dx = (cx - px) / rx;
         const dy = (cy - py) / ry;
-        tireDark = Math.max(tireDark, Math.exp(-(dx * dx + dy * dy) * 1.4));
+        tireDark = Math.max(tireDark, Math.exp(-(dx * dx + dy * dy) * 1.85));
       }
 
-      const alpha = THREE.MathUtils.clamp(Math.max(bellyAO, tireDark * 0.96) * fx * fy, 0, 1);
+      const alpha = THREE.MathUtils.clamp(Math.max(bellyAO, tireDark * 0.98) * fx * fy, 0, 1);
       const p = (y * size + x) * 4;
-      d[p] = 8;
-      d[p + 1] = 10;
-      d[p + 2] = 14;
+      d[p] = 6;
+      d[p + 1] = 8;
+      d[p + 2] = 12;
       d[p + 3] = Math.round(alpha * 255);
     }
   }
   ctx.putImageData(img, 0, 0);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.needsUpdate = true;
   return tex;
 }
@@ -381,57 +384,64 @@ export function createTrafficMaterialBundle(): TrafficMaterialBundle {
   const hlPoolTex = buildHeadlightPoolTexture();
   const tlPoolTex = buildTaillightPoolTexture();
 
+  const vm = LOOK_SPEC.vehicleMaterials;
+
   const bodyPaintMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
-    metalness: 0.65,
-    roughness: 0.18,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.05,
+    metalness: vm.paintMetalness,
+    roughness: vm.paintRoughness,
+    clearcoat: vm.paintClearcoat,
+    clearcoatRoughness: vm.paintClearcoatRoughness,
     reflectivity: 0.96,
-    envMapIntensity: 1.38,
+    envMapIntensity: vm.paintEnvMapIntensity,
   });
   const paintUniforms = hookInstancedPaintFlakeAndRain(bodyPaintMat);
 
   const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x10161d,
-    metalness: 0.1,
-    roughness: 0.06,
+    color: new THREE.Color(vm.glassColorHex),
+    metalness: vm.glassMetalness,
+    roughness: vm.glassRoughness,
     clearcoat: 1.0,
     clearcoatRoughness: 0.03,
-    transmission: 0.35,
+    transmission: 0,
     transparent: true,
-    opacity: 0.84,
-    envMapIntensity: 1.6,
-    depthWrite: true,
+    opacity: vm.glassOpacity,
+    envMapIntensity: vm.glassEnvMapIntensity,
+    depthWrite: false,
   });
 
   // Combined satin-black ABS bumpers, inner wheelhouse tubs, cabin interior, rubber trim & commercial panels
   const trimMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
     vertexColors: true,
-    roughness: 0.55,
-    metalness: 0.14,
+    roughness: 0.58,
+    metalness: vm.carbonMetalness,
+    envMapIntensity: 0.6,
   });
 
   const chromeMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
     vertexColors: true,
     metalness: 0.92,
     roughness: 0.16,
-    envMapIntensity: 1.45,
+    envMapIntensity: 1.25,
   });
 
   const tireMat = new THREE.MeshStandardMaterial({
-    color: 0x1d1f22,
+    color: new THREE.Color(vm.tireRubberHex),
     normalMap: tireNormal,
     normalScale: new THREE.Vector2(0.85, 0.85),
-    roughness: 0.78,
+    roughness: vm.tireRoughness,
     metalness: 0.04,
+    envMapIntensity: 0.65,
   });
 
   const rimMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
     vertexColors: true,
     metalness: 0.86,
     roughness: 0.2,
-    envMapIntensity: 1.3,
+    envMapIntensity: 1.2,
   });
 
   const rotorMat = new THREE.MeshStandardMaterial({
@@ -456,9 +466,9 @@ export function createTrafficMaterialBundle(): TrafficMaterialBundle {
     clearcoat: 1.0,
     clearcoatRoughness: 0.04,
     transparent: true,
-    opacity: 0.36,
+    opacity: 0.34,
     depthWrite: false,
-    envMapIntensity: 1.8,
+    envMapIntensity: 1.5,
   });
 
   const headlightCoreMat = new THREE.MeshBasicMaterial({
@@ -484,7 +494,7 @@ export function createTrafficMaterialBundle(): TrafficMaterialBundle {
   const contactShadowMat = new THREE.MeshBasicMaterial({
     map: shadowTex,
     transparent: true,
-    opacity: 0.86,
+    opacity: 0.88,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -3,
@@ -516,6 +526,28 @@ export function createTrafficMaterialBundle(): TrafficMaterialBundle {
     polygonOffsetUnits: -4,
     toneMapped: false,
   });
+
+  const allMats: THREE.Material[] = [
+    bodyPaintMat,
+    glassMat,
+    trimMat,
+    chromeMat,
+    tireMat,
+    rimMat,
+    rotorMat,
+    caliperMat,
+    lensMat,
+    headlightCoreMat,
+    taillightCoreMat,
+    turnSignalCoreMat,
+    markerCoreMat,
+    contactShadowMat,
+    headlightPoolMat,
+    taillightPoolMat,
+  ];
+  for (let i = 0; i < allMats.length; i++) {
+    normalizeMaterialTextureSpaces(allMats[i]);
+  }
 
   return {
     bodyPaintMat,

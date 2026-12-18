@@ -1,5 +1,6 @@
 import * as CANNON from 'cannon-es';
 import * as THREE from 'three';
+import { VEHICLE_AXIS_GROUND_RULE } from '../core/PerfAndLookSpec';
 import {
   DEFAULT_TUNING,
   type DrivetrainMode,
@@ -35,10 +36,10 @@ const MASK_WHEEL_ROAD_ONLY = 1;
 const MASK_CHASSIS_ALL = -1;
 
 const WHEEL_RADII: readonly [number, number, number, number] = [
-  CANNON_DEMO_REFERENCE_PARAMS.supercarFrontRadiusM,
-  CANNON_DEMO_REFERENCE_PARAMS.supercarFrontRadiusM,
-  CANNON_DEMO_REFERENCE_PARAMS.supercarRearRadiusM,
-  CANNON_DEMO_REFERENCE_PARAMS.supercarRearRadiusM,
+  VEHICLE_AXIS_GROUND_RULE.frontWheelRadiusM,
+  VEHICLE_AXIS_GROUND_RULE.frontWheelRadiusM,
+  VEHICLE_AXIS_GROUND_RULE.rearWheelRadiusM,
+  VEHICLE_AXIS_GROUND_RULE.rearWheelRadiusM,
 ];
 
 const WHEEL_WIDTHS: readonly [number, number, number, number] = [
@@ -253,6 +254,7 @@ export class CannonCarPhysics {
     this.chassisBody = new CANNON.Body({
       mass: TOTAL_CHASSIS_MASS_KG,
       material: worldManager.chassisMaterial,
+      allowSleep: false,
       linearDamping: 0.05,
       angularDamping: 0.12,
       position: new CANNON.Vec3(0, 0.65, 0),
@@ -299,6 +301,7 @@ export class CannonCarPhysics {
       const wheelBody = new CANNON.Body({
         mass: WHEEL_MASS_KG,
         material: worldManager.wheelMaterial,
+        allowSleep: false,
         angularDamping: 0.4,
       });
 
@@ -434,9 +437,6 @@ export class CannonCarPhysics {
     speedMs = 0
   ): void {
     this.originOffset.copy(originOffset);
-    const ox = this.originOffset.x;
-    const oy = this.originOffset.y;
-    const oz = this.originOffset.z;
 
     this.tmpThreeFwd.copy(tangent).normalize();
     this.tmpThreeUp.copy(normal).normalize();
@@ -476,6 +476,7 @@ export class CannonCarPhysics {
     this.chassisBody.force.setZero();
     this.chassisBody.torque.setZero();
     this.chassisBody.aabbNeedsUpdate = true;
+    this.chassisBody.wakeUp();
 
     for (let i = 0; i < 4; i++) {
       const wb = this.wheelBodies[i];
@@ -492,6 +493,7 @@ export class CannonCarPhysics {
       wb.force.setZero();
       wb.torque.setZero();
       wb.aabbNeedsUpdate = true;
+      wb.wakeUp();
 
       this.vehicle.setWheelForce(0, i);
       this.wheelSpinAngles[i] = 0;
@@ -515,7 +517,7 @@ export class CannonCarPhysics {
     this.escActive = false;
     this.pendingCollisionImpulse = 0;
     this.hasPrevLocalPos = true;
-    this.prevLocalPos.set(px + ox - ox, py + oy - oy, pz + oz - oz);
+    this.prevLocalPos.set(px, py, pz);
 
     this.waterBridge.reset();
     this.waterState = this.waterBridge.getState();
@@ -543,7 +545,9 @@ export class CannonCarPhysics {
     tuning?: Partial<TuningConfig>,
     stepWorld = true
   ): VehicleTelemetry {
-    const safeDt = clamp(dt, 1e-4, 0.1);
+    const safeDt = Number.isFinite(dt)
+      ? clamp(dt, 1e-4, 0.05)
+      : this.worldManager.fixedTimeStep;
     if (originOffset) {
       this.originOffset.copy(originOffset);
     }
@@ -606,6 +610,9 @@ export class CannonCarPhysics {
    * shifted centrally by `CannonWorldManager.onOriginShift(shift)`.
    */
   public onOriginShift(shift: THREE.Vector3): void {
+    if (!Number.isFinite(shift.x) || !Number.isFinite(shift.y) || !Number.isFinite(shift.z)) {
+      return;
+    }
     this.originOffset.add(shift);
     if (this.hasPrevLocalPos) {
       this.prevLocalPos.sub(shift);
@@ -666,6 +673,7 @@ export class CannonCarPhysics {
     this.chassisBody.force.setZero();
     this.chassisBody.torque.setZero();
     this.chassisBody.aabbNeedsUpdate = true;
+    this.chassisBody.wakeUp();
 
     for (let i = 0; i < 4; i++) {
       const wb = this.wheelBodies[i];
@@ -681,6 +689,7 @@ export class CannonCarPhysics {
       wb.force.setZero();
       wb.torque.setZero();
       wb.aabbNeedsUpdate = true;
+      wb.wakeUp();
 
       this.vehicle.setWheelForce(0, i);
       this.wheelSpinAngles[i] = 0;
@@ -713,10 +722,11 @@ export class CannonCarPhysics {
   }
 
   /**
-   * Executes once per `1 / 120` physics substep right before leap-frog integration.
+   * Executes once per `1 / 90` physics substep right before leap-frog integration.
    * Zero heap allocations.
    */
   private applySubstepPhysics(subDt: number): void {
+    if (!Number.isFinite(subDt) || subDt <= 0) return;
     this.simTimeSec += subDt;
 
     const throttle = this.controlInput.throttle;
@@ -740,6 +750,7 @@ export class CannonCarPhysics {
     this.chassisBody.quaternion.vmult(this.localUp, this.tmpWorldUp);
 
     const speedSq = this.chassisBody.velocity.lengthSquared();
+    if (!Number.isFinite(speedSq)) return;
     const speed = Math.sqrt(speedSq);
     const fwdSpeed = this.chassisBody.velocity.dot(this.tmpWorldFwd);
     const latSpeed = this.chassisBody.velocity.dot(this.tmpWorldRight);

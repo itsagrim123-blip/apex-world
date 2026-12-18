@@ -8,6 +8,7 @@ import {
   type WorldRoadSample,
 } from '../WorldQuery';
 import { WorldEnvironmentState } from '../WorldEnvironmentState';
+import { PERF_BUDGET, normalizeMaterialTextureSpaces } from '../../core/PerfAndLookSpec';
 import { HIGHWAY_CHUNK_LENGTH_M } from '../road/HighwayRoadSystem';
 import { mergeGeometryParts, type GeometryPart } from '../road/GeomUtils';
 import { hash1D, OriginSync } from '../road/OriginSync';
@@ -15,8 +16,9 @@ import { createPropGeometryLibrary, type PropGeometryLibrary } from './PropGeome
 import { createPropsTextureAtlas, SIGN_UV, type PropsTextureAtlasBundle, type UVRect } from './SignAtlas';
 
 const CHUNK_SEGMENTS = 40; // 5m steps matching HighwayRoadSystem
-const BEHIND_PRUNE_M = 250;
-const AHEAD_STREAM_M = 1050;
+const SHADOW_MAX_DIST_M = 55;
+const MID_LOD_DIST_M = 95;
+const FRUSTUM_MIN_COS = 0.36;
 
 const MAX_COBRA_POLES = 260;
 const MAX_MEDIAN_GANTRIES = 140;
@@ -96,6 +98,8 @@ interface PropsChunkData {
   anchorAbs: THREE.Vector3;
   group: THREE.Group;
   geometries: THREE.BufferGeometry[];
+  guardrailMesh: THREE.Mesh | null;
+  concreteMesh: THREE.Mesh | null;
   drawCallCount: number;
 
   cobraPoles: PlacementRecord[];
@@ -171,6 +175,7 @@ export class RoadsidePropsSystem {
   private readonly medianGantryInst: THREE.InstancedMesh;
   private readonly woodPoleInst: THREE.InstancedMesh;
   private readonly woodPoleTransInst: THREE.InstancedMesh;
+  private readonly woodPoleLodInst: THREE.InstancedMesh;
   private readonly catenaryInst: THREE.InstancedMesh;
   private readonly bollardInst: THREE.InstancedMesh;
   private readonly lampLensInst: THREE.InstancedMesh;
@@ -180,6 +185,7 @@ export class RoadsidePropsSystem {
   private readonly signInst: THREE.InstancedMesh;
   private readonly signPostInst: THREE.InstancedMesh;
   private readonly signGantryInst: THREE.InstancedMesh;
+  private readonly signGantryLodInst: THREE.InstancedMesh;
   private readonly tunnelFanShroudInst: THREE.InstancedMesh;
   private readonly tunnelFanRotorInst: THREE.InstancedMesh;
   private readonly cityTowerInst: THREE.InstancedMesh;
@@ -191,7 +197,9 @@ export class RoadsidePropsSystem {
   private readonly desertRockInst: THREE.InstancedMesh;
   private readonly snowshedInst: THREE.InstancedMesh;
   private readonly guardrailInst: THREE.InstancedMesh;
+  private readonly guardrailLodInst: THREE.InstancedMesh;
   private readonly jerseyBarrierInst: THREE.InstancedMesh;
+  private readonly jerseyBarrierLodInst: THREE.InstancedMesh;
   private readonly chevronInst: THREE.InstancedMesh;
   private readonly tunnelPortalInst: THREE.InstancedMesh;
   private readonly signGantryPanelLInst: THREE.InstancedMesh;
@@ -217,6 +225,21 @@ export class RoadsidePropsSystem {
 
   private activeLamps: LampPlacement[] = [];
   private activeFans: TunnelFanPlacement[] = [];
+  private readonly tmpSortedChunks: PropsChunkData[] = [];
+  private readonly tmpAllWoodPoles: WoodPolePlacement[] = [];
+  private readonly tmpWoodPolesLeft: WoodPolePlacement[] = [];
+  private readonly tmpWoodPolesRight: WoodPolePlacement[] = [];
+  private readonly camPosLocal = new THREE.Vector3();
+  private readonly camPosAbs = new THREE.Vector3();
+  private readonly camFwd = new THREE.Vector3(0, 0, -1);
+  private readonly tmpCamRoad = createEmptyRoadSample();
+  private readonly tmpRel = new THREE.Vector3();
+  private hasRenderedPerspectiveCam = false;
+  private readonly camOnBeforeRender: (
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    camera: THREE.Camera
+  ) => void;
 
   // Scratch buffers
   private readonly tmpSamples: WorldRoadSample[] = Array.from(
@@ -490,11 +513,29 @@ varying float vSignEmit;`
           vec3 tex = texture2D(uTex, tileUv).rgb;
           float scan = 0.88 + 0.12 * sin(vUv.y * 36.0 - uTime * 3.5 + idx * 1.7);
           float pulse = 0.92 + 0.08 * sin(uTime * 2.4 + idx * 2.1);
-          float gain = mix(0.65, 1.85, uNightFactor) * scan * pulse;
+          float gain = mix(0.65, 1.12, uNightFactor) * scan * pulse;
           gl_FragColor = vec4(tex * gain, 1.0);
         }
       `,
     });
+
+    normalizeMaterialTextureSpaces(this.vertexColorMat);
+    normalizeMaterialTextureSpaces(this.concreteMat);
+    normalizeMaterialTextureSpaces(this.tunnelTileMat);
+    normalizeMaterialTextureSpaces(this.catenaryMat);
+    normalizeMaterialTextureSpaces(this.lampLensMat);
+    normalizeMaterialTextureSpaces(this.reflectorMat);
+    normalizeMaterialTextureSpaces(this.signAtlasMat);
+    normalizeMaterialTextureSpaces(this.cityTowerMat);
+
+    this.camOnBeforeRender = (_renderer, _scene, camera) => {
+      if ((camera as THREE.PerspectiveCamera).isPerspectiveCamera) {
+        const e = camera.matrixWorld.elements;
+        this.camPosLocal.set(e[12], e[13], e[14]);
+        this.camFwd.set(-e[8], -e[9], -e[10]).normalize();
+        this.hasRenderedPerspectiveCam = true;
+      }
+    };
 
     // Allocate global InstancedMeshes
     const makeInst = (
@@ -509,6 +550,7 @@ varying float vSignEmit;`
       im.frustumCulled = false;
       im.castShadow = castShadow;
       im.receiveShadow = receiveShadow;
+      im.onBeforeRender = this.camOnBeforeRender;
       this.instancedRoot.add(im);
       return im;
     };
@@ -517,6 +559,7 @@ varying float vSignEmit;`
     this.medianGantryInst = makeInst(this.geoLib.medianGantryGeo, this.vertexColorMat, MAX_MEDIAN_GANTRIES, true);
     this.woodPoleInst = makeInst(this.geoLib.woodPoleGeo, this.vertexColorMat, MAX_WOOD_POLES, true);
     this.woodPoleTransInst = makeInst(this.geoLib.woodPoleTransformerGeo, this.vertexColorMat, MAX_WOOD_POLES, true);
+    this.woodPoleLodInst = makeInst(this.geoLib.woodPoleLodGeo, this.vertexColorMat, MAX_WOOD_POLES, false);
     this.catenaryInst = makeInst(this.geoLib.catenaryUnitGeo, this.catenaryMat, MAX_CATENARY_CABLES);
     this.bollardInst = makeInst(this.geoLib.bollardGeo, this.vertexColorMat, MAX_BOLLARDS);
 
@@ -552,6 +595,7 @@ varying float vSignEmit;`
 
     this.signPostInst = makeInst(this.geoLib.signPostGeo, this.vertexColorMat, MAX_SIGN_POSTS);
     this.signGantryInst = makeInst(this.geoLib.signGantryTrussGeo, this.vertexColorMat, MAX_SIGN_GANTRIES, true);
+    this.signGantryLodInst = makeInst(this.geoLib.signGantryLodGeo, this.vertexColorMat, MAX_SIGN_GANTRIES, false);
 
     this.tunnelFanShroudInst = makeInst(this.geoLib.tunnelFanShroudGeo, this.vertexColorMat, MAX_TUNNEL_FANS);
     this.tunnelFanRotorInst = makeInst(this.geoLib.tunnelFanRotorGeo, this.vertexColorMat, MAX_TUNNEL_FANS);
@@ -574,8 +618,10 @@ varying float vSignEmit;`
     const placeholderUnitGeo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
     this.extraDisposables.push(placeholderUnitGeo);
     this.guardrailInst = makeInst(placeholderUnitGeo, this.vertexColorMat, MAX_GUARDRAIL_SEGS, true, true);
+    this.guardrailLodInst = makeInst(this.geoLib.guardrailLodGeo, this.vertexColorMat, MAX_GUARDRAIL_SEGS, false, true);
     this.jerseyBarrierInst = makeInst(placeholderUnitGeo, this.concreteMat, MAX_JERSEY_BARRIERS, true, true);
-    this.chevronInst = makeInst(placeholderUnitGeo, this.vertexColorMat, MAX_CHEVRONS, true, false);
+    this.jerseyBarrierLodInst = makeInst(this.geoLib.jerseyBarrierLodGeo, this.concreteMat, MAX_JERSEY_BARRIERS, false, true);
+    this.chevronInst = makeInst(placeholderUnitGeo, this.vertexColorMat, MAX_CHEVRONS, false, false);
     this.tunnelPortalInst = makeInst(placeholderUnitGeo, this.concreteMat, MAX_TUNNEL_PORTALS, true, true);
     this.signGantryPanelLInst = makeInst(placeholderUnitGeo, this.vertexColorMat, MAX_SIGN_GANTRIES, false, false);
     this.signGantryPanelRInst = makeInst(placeholderUnitGeo, this.vertexColorMat, MAX_SIGN_GANTRIES, false, false);
@@ -584,6 +630,9 @@ varying float vSignEmit;`
   public onOriginShift(shift: THREE.Vector3): void {
     this.originSync.recordOriginShift(shift);
     this.instancedRoot.position.sub(shift);
+    if (this.hasRenderedPerspectiveCam) {
+      this.camPosLocal.sub(shift);
+    }
     for (const chunk of this.chunks.values()) {
       chunk.group.position.sub(shift);
     }
@@ -594,8 +643,9 @@ varying float vSignEmit;`
       this.disposeChunk(chunk);
     }
     this.chunks.clear();
-    this.activeLamps = [];
-    this.activeFans = [];
+    this.activeLamps.length = 0;
+    this.activeFans.length = 0;
+    this.hasRenderedPerspectiveCam = false;
     this.needsRepack = true;
     this.originSync.reset();
     this.instancedRoot.position.set(0, 0, 0);
@@ -612,6 +662,7 @@ varying float vSignEmit;`
       this.medianGantryInst,
       this.woodPoleInst,
       this.woodPoleTransInst,
+      this.woodPoleLodInst,
       this.catenaryInst,
       this.bollardInst,
       this.lampLensInst,
@@ -621,6 +672,7 @@ varying float vSignEmit;`
       this.signInst,
       this.signPostInst,
       this.signGantryInst,
+      this.signGantryLodInst,
       this.tunnelFanShroudInst,
       this.tunnelFanRotorInst,
       this.cityTowerInst,
@@ -631,6 +683,14 @@ varying float vSignEmit;`
       this.desertTankInst,
       this.desertRockInst,
       this.snowshedInst,
+      this.guardrailInst,
+      this.guardrailLodInst,
+      this.jerseyBarrierInst,
+      this.jerseyBarrierLodInst,
+      this.chevronInst,
+      this.tunnelPortalInst,
+      this.signGantryPanelLInst,
+      this.signGantryPanelRInst,
     ];
     for (const im of instList) {
       if (im.visible && im.count > 0) calls++;
@@ -643,35 +703,89 @@ varying float vSignEmit;`
   public setMobileMode(mobile: boolean): void {
     if (this.mobileMode === mobile) return;
     this.mobileMode = mobile;
+    const allowShadow = !mobile;
+    this.cobraInst.castShadow = allowShadow;
+    this.medianGantryInst.castShadow = allowShadow;
+    this.woodPoleInst.castShadow = allowShadow;
+    this.woodPoleTransInst.castShadow = allowShadow;
+    this.signGantryInst.castShadow = allowShadow;
+    this.surfShackInst.castShadow = allowShadow;
+    this.alpineLodgeInst.castShadow = allowShadow;
+    this.desertTankInst.castShadow = allowShadow;
+    this.desertRockInst.castShadow = allowShadow;
+    this.snowshedInst.castShadow = allowShadow;
+    this.guardrailInst.castShadow = allowShadow;
+    this.jerseyBarrierInst.castShadow = allowShadow;
+    this.tunnelPortalInst.castShadow = allowShadow;
     this.needsRepack = true;
+  }
+
+  private syncCameraAbsState(cameraAbsZ: number): void {
+    const origin = this.originSync.worldOffset;
+    if (this.hasRenderedPerspectiveCam) {
+      this.camPosAbs.copy(this.camPosLocal).add(origin);
+    } else {
+      const sp = getRoadSampleAtZ(cameraAbsZ, this.tmpCamRoad);
+      const uPlayer = WorldEnvironmentState.uniforms.uPlayerPosition.value;
+      this.camPosAbs.set(uPlayer.x + origin.x, sp.pos.y + 2.2, cameraAbsZ);
+      this.camFwd.copy(sp.tangent).normalize();
+    }
+  }
+
+  private isPropVisible(
+    absPos: THREE.Vector3,
+    boundR: number,
+    maxDistM: number
+  ): number {
+    this.tmpRel.subVectors(absPos, this.camPosAbs);
+    const distSq = this.tmpRel.lengthSq();
+    const maxR = maxDistM + boundR;
+    if (distSq > maxR * maxR) return -1;
+
+    // Keep everything inside near-camera + shadow frustum bubble
+    const nearR = boundR + 30.0;
+    if (distSq > nearR * nearR) {
+      const fwdDist = this.tmpRel.dot(this.camFwd);
+      if (fwdDist < -boundR) return -1;
+      const dist = Math.sqrt(distSq);
+      if (fwdDist < dist * FRUSTUM_MIN_COS - boundR) return -1;
+      return dist;
+    }
+    return Math.sqrt(distSq);
   }
 
   public update(cameraAbsZ: number, time?: number, nightFactor?: number): void {
     this.originSync.syncWithEnvironment((residual) => {
       this.instancedRoot.position.sub(residual);
+      if (this.hasRenderedPerspectiveCam) {
+        this.camPosLocal.sub(residual);
+      }
       for (const chunk of this.chunks.values()) {
         chunk.group.position.sub(residual);
       }
     });
 
+    this.syncCameraAbsState(cameraAbsZ);
+
     const uEnv = WorldEnvironmentState.uniforms;
     const t = time ?? uEnv.uTime.value;
     const night = THREE.MathUtils.clamp(nightFactor ?? uEnv.uNightFactor.value, 0, 1);
 
-    // 1. Stream chunks -250m behind to +1050m ahead (+360m on mobile)
+    const propBudget = this.mobileMode ? PERF_BUDGET.mobile : PERF_BUDGET.desktop;
+    const propMaxDist = propBudget.propMaxDistanceM;
+
+    // 1. Stream chunks aligned to PERF_BUDGET.propMaxDistanceM
     const cameraU = -cameraAbsZ;
-    const minU = cameraU - (this.mobileMode ? 140 : BEHIND_PRUNE_M);
-    const maxU = cameraU + (this.mobileMode ? 360 : AHEAD_STREAM_M);
+    const minU = cameraU - (this.mobileMode ? 85 : 120);
+    const maxU = cameraU + propMaxDist + (this.mobileMode ? 65 : 95);
 
     const minChunkIdx = Math.floor(minU / HIGHWAY_CHUNK_LENGTH_M);
     const maxChunkIdx = Math.floor(maxU / HIGHWAY_CHUNK_LENGTH_M);
 
-    let changed = false;
     for (const [idx, chunk] of this.chunks.entries()) {
       if (chunk.uEnd < minU || idx > maxChunkIdx + 1) {
         this.disposeChunk(chunk);
         this.chunks.delete(idx);
-        changed = true;
       }
     }
 
@@ -680,22 +794,34 @@ varying float vSignEmit;`
         const chunk = this.buildChunk(idx);
         this.chunks.set(idx, chunk);
         this.container.add(chunk.group);
-        changed = true;
       }
     }
 
-    if (changed || this.needsRepack) {
+    // Gate chunk mesh visibility & close-range shadow casting (zero shadows on mobile or >55m)
+    for (const chunk of this.chunks.values()) {
+      const inRange = chunk.uEnd >= cameraU - 40 && chunk.uStart <= cameraU + propMaxDist + 20;
+      chunk.group.visible = inRange;
+      if (inRange) {
+        const inShadowRange =
+          !this.mobileMode && chunk.uEnd >= cameraU - SHADOW_MAX_DIST_M && chunk.uStart <= cameraU + SHADOW_MAX_DIST_M;
+        if (chunk.guardrailMesh) chunk.guardrailMesh.castShadow = inShadowRange;
+        if (chunk.concreteMesh) chunk.concreteMesh.castShadow = inShadowRange;
+      }
+    }
+
+    // Filter & pack visible instanced props within propMaxDistanceM + camera frustum cone
+    if (this.needsRepack || this.chunks.size > 0) {
       this.repackAllInstanced();
       this.needsRepack = false;
     }
 
-    // 2. Live Night/Day Illumination, Halos, Pools & ~3% Realistic Bulb Flicker
+    // 2. Live Night/Day Illumination, Halos, Pools & ~3% Realistic Bulb Flicker (calibrated against bloom threshold 1.18)
     const streetLit = THREE.MathUtils.smoothstep(night, 0.25, 0.58);
-    this.cityTowerMat.emissiveIntensity = THREE.MathUtils.lerp(0.08, 1.45, streetLit);
-    this.reflectorMat.emissiveIntensity = THREE.MathUtils.lerp(0.02, 0.38, night);
+    this.cityTowerMat.emissiveIntensity = THREE.MathUtils.lerp(0.06, 0.92, streetLit);
+    this.reflectorMat.emissiveIntensity = THREE.MathUtils.lerp(0.02, 0.28, night);
 
-    this.lampHaloMat.uniforms.uGain.value = 1.0;
-    this.groundPoolMat.uniforms.uGain.value = 1.0;
+    this.lampHaloMat.uniforms.uGain.value = 0.85;
+    this.groundPoolMat.uniforms.uGain.value = 0.72;
 
     if (this.activeLamps.length > 0) {
       const lensArr = this.lampLensInst.instanceColor;
@@ -715,12 +841,12 @@ varying float vSignEmit;`
           power *= dip;
         }
 
-        const lensBoost = lamp.isTunnel ? 2.1 : THREE.MathUtils.lerp(0.28, 2.35, power);
+        const lensBoost = lamp.isTunnel ? 1.25 : THREE.MathUtils.lerp(0.24, 1.28, power);
         this.tmpColor.copy(lamp.color).multiplyScalar(lensBoost);
         this.lampLensInst.setColorAt(i, this.tmpColor);
 
-        haloAlphas[i] = power * (lamp.isTunnel ? 0.48 : 0.62);
-        poolAlphas[i] = power * (lamp.isTunnel ? 0.38 : 0.34);
+        haloAlphas[i] = power * (lamp.isTunnel ? 0.34 : 0.42);
+        poolAlphas[i] = power * (lamp.isTunnel ? 0.24 : 0.22);
       }
 
       if (lensArr) lensArr.needsUpdate = true;
@@ -753,13 +879,22 @@ varying float vSignEmit;`
   private repackAllInstanced(): void {
     this.instancedRoot.position.set(0, 0, 0);
     const origin = this.originSync.worldOffset;
+    const propMaxDist = (this.mobileMode ? PERF_BUDGET.mobile : PERF_BUDGET.desktop).propMaxDistanceM;
+    const midLodDist = this.mobileMode ? MID_LOD_DIST_M * 0.72 : MID_LOD_DIST_M;
+    const shadowLodDist = this.mobileMode ? 0 : SHADOW_MAX_DIST_M;
 
-    const sortedChunks = Array.from(this.chunks.values()).sort((a, b) => a.chunkIdx - b.chunkIdx);
+    const sortedChunks = this.tmpSortedChunks;
+    sortedChunks.length = 0;
+    for (const chunk of this.chunks.values()) {
+      sortedChunks.push(chunk);
+    }
+    sortedChunks.sort((a, b) => a.chunkIdx - b.chunkIdx);
 
     let cobraC = 0;
     let medC = 0;
     let woodC = 0;
     let woodTransC = 0;
+    let woodLodC = 0;
     let catC = 0;
     let bolC = 0;
     let lampC = 0;
@@ -767,6 +902,8 @@ varying float vSignEmit;`
     let signC = 0;
     let postC = 0;
     let gantryC = 0;
+    let gantryLodC = 0;
+    let gantryPanelC = 0;
     let fanC = 0;
     let towerC = 0;
     let bbC = 0;
@@ -777,14 +914,17 @@ varying float vSignEmit;`
     let rockC = 0;
     let snowC = 0;
     let guardC = 0;
+    let guardLodC = 0;
     let jerseyC = 0;
+    let jerseyLodC = 0;
     let chevC = 0;
     let portalC = 0;
 
-    this.activeLamps = [];
-    this.activeFans = [];
+    this.activeLamps.length = 0;
+    this.activeFans.length = 0;
 
-    const allWoodPoles: WoodPolePlacement[] = [];
+    const allWoodPoles = this.tmpAllWoodPoles;
+    allWoodPoles.length = 0;
 
     const writeMat = (
       im: THREE.InstancedMesh,
@@ -802,26 +942,45 @@ varying float vSignEmit;`
     const signEmits = this.signEmitAttr.array as Float32Array;
     const bbTiles = this.billboardTileAttr.array as Float32Array;
 
-    for (const chunk of sortedChunks) {
-      for (const p of chunk.cobraPoles) {
-        if (cobraC < MAX_COBRA_POLES) writeMat(this.cobraInst, cobraC++, p);
+    for (let ci = 0; ci < sortedChunks.length; ci++) {
+      const chunk = sortedChunks[ci];
+      if (!chunk.group.visible) continue;
+
+      for (let k = 0; k < chunk.cobraPoles.length; k++) {
+        const p = chunk.cobraPoles[k];
+        if (cobraC < MAX_COBRA_POLES && this.isPropVisible(p.absPos, 6, propMaxDist) >= 0) {
+          writeMat(this.cobraInst, cobraC++, p);
+        }
       }
-      for (const p of chunk.medianGantries) {
-        if (medC < MAX_MEDIAN_GANTRIES) writeMat(this.medianGantryInst, medC++, p);
+      for (let k = 0; k < chunk.medianGantries.length; k++) {
+        const p = chunk.medianGantries[k];
+        if (medC < MAX_MEDIAN_GANTRIES && this.isPropVisible(p.absPos, 6, propMaxDist) >= 0) {
+          writeMat(this.medianGantryInst, medC++, p);
+        }
       }
-      for (const wp of chunk.woodPoles) {
+      for (let k = 0; k < chunk.woodPoles.length; k++) {
+        const wp = chunk.woodPoles[k];
+        const dist = this.isPropVisible(wp.absPos, 7, propMaxDist);
+        if (dist < 0) continue;
         allWoodPoles.push(wp);
-        if (wp.hasTransformer) {
+        if ((this.mobileMode || dist > midLodDist) && woodLodC < MAX_WOOD_POLES) {
+          writeMat(this.woodPoleLodInst, woodLodC++, wp);
+        } else if (wp.hasTransformer) {
           if (woodTransC < MAX_WOOD_POLES) writeMat(this.woodPoleTransInst, woodTransC++, wp);
         } else {
           if (woodC < MAX_WOOD_POLES) writeMat(this.woodPoleInst, woodC++, wp);
         }
       }
-      for (const p of chunk.bollards) {
-        if (bolC < MAX_BOLLARDS) writeMat(this.bollardInst, bolC++, p);
+      for (let k = 0; k < chunk.bollards.length; k++) {
+        const p = chunk.bollards[k];
+        if (bolC < MAX_BOLLARDS && this.isPropVisible(p.absPos, 2, propMaxDist * 0.78) >= 0) {
+          writeMat(this.bollardInst, bolC++, p);
+        }
       }
-      for (const lp of chunk.lamps) {
+      for (let k = 0; k < chunk.lamps.length; k++) {
         if (lampC >= MAX_LAMPS) break;
+        const lp = chunk.lamps[k];
+        if (this.isPropVisible(lp.absPos, 8, propMaxDist) < 0) continue;
         const i = lampC++;
         this.activeLamps.push(lp);
 
@@ -845,14 +1004,18 @@ varying float vSignEmit;`
         poolCols[i * 3 + 1] = lp.color.g;
         poolCols[i * 3 + 2] = lp.color.b;
       }
-      for (const r of chunk.reflectors) {
+      for (let k = 0; k < chunk.reflectors.length; k++) {
         if (refC >= MAX_REFLECTORS) break;
+        const r = chunk.reflectors[k];
+        if (this.isPropVisible(r.absPos, 1.5, propMaxDist * 0.75) < 0) continue;
         const i = refC++;
         writeMat(this.reflectorInst, i, r);
         this.reflectorInst.setColorAt(i, r.color);
       }
-      for (const s of chunk.signs) {
+      for (let k = 0; k < chunk.signs.length; k++) {
         if (signC >= MAX_SIGNS) break;
+        const s = chunk.signs[k];
+        if (this.isPropVisible(s.absPos, 4, propMaxDist * 0.9) < 0) continue;
         const i = signC++;
         writeMat(this.signInst, i, s);
         signUvs[i * 4] = s.uvRect.u0;
@@ -861,42 +1024,61 @@ varying float vSignEmit;`
         signUvs[i * 4 + 3] = s.uvRect.vSize;
         signEmits[i] = s.emissiveBoost;
       }
-      for (const sp of chunk.signPosts) {
-        if (postC < MAX_SIGN_POSTS) writeMat(this.signPostInst, postC++, sp);
+      for (let k = 0; k < chunk.signPosts.length; k++) {
+        const sp = chunk.signPosts[k];
+        if (postC < MAX_SIGN_POSTS && this.isPropVisible(sp.absPos, 4, propMaxDist * 0.85) >= 0) {
+          writeMat(this.signPostInst, postC++, sp);
+        }
       }
-      for (const sg of chunk.signGantries) {
-        if (gantryC < MAX_SIGN_GANTRIES) {
-          const gi = gantryC++;
-          writeMat(this.signGantryInst, gi, sg);
-          if (this.useBlenderGantries) {
-            writeMat(this.signGantryPanelLInst, gi, sg);
-            writeMat(this.signGantryPanelRInst, gi, sg);
+      for (let k = 0; k < chunk.signGantries.length; k++) {
+        const sg = chunk.signGantries[k];
+        const dist = this.isPropVisible(sg.absPos, 14, propMaxDist * 1.15);
+        if (dist < 0) continue;
+        if ((this.mobileMode || dist > midLodDist) && gantryLodC < MAX_SIGN_GANTRIES) {
+          writeMat(this.signGantryLodInst, gantryLodC++, sg);
+        } else if (gantryC < MAX_SIGN_GANTRIES) {
+          writeMat(this.signGantryInst, gantryC++, sg);
+          if (this.useBlenderGantries && gantryPanelC < MAX_SIGN_GANTRIES) {
+            writeMat(this.signGantryPanelLInst, gantryPanelC, sg);
+            writeMat(this.signGantryPanelRInst, gantryPanelC, sg);
+            gantryPanelC++;
           }
         }
       }
-      for (const fan of chunk.tunnelFans) {
+      for (let k = 0; k < chunk.tunnelFans.length; k++) {
         if (fanC >= MAX_TUNNEL_FANS) break;
+        const fan = chunk.tunnelFans[k];
+        if (this.isPropVisible(fan.absPos, 3, propMaxDist * 0.7) < 0) continue;
         const i = fanC++;
         this.activeFans.push(fan);
         writeMat(this.tunnelFanShroudInst, i, fan);
         writeMat(this.tunnelFanRotorInst, i, fan);
       }
-      for (const tw of chunk.cityTowers) {
+      for (let k = 0; k < chunk.cityTowers.length; k++) {
         if (towerC >= MAX_CITY_TOWERS) break;
+        const tw = chunk.cityTowers[k];
+        if (this.isPropVisible(tw.absPos, 55, propMaxDist * 2.1) < 0) continue;
         const i = towerC++;
         writeMat(this.cityTowerInst, i, tw);
         this.cityTowerInst.setColorAt(i, tw.tint);
       }
-      for (const bb of chunk.billboards) {
+      for (let k = 0; k < chunk.billboards.length; k++) {
         if (bbC >= MAX_BILLBOARDS) break;
+        const bb = chunk.billboards[k];
+        if (this.isPropVisible(bb.absPos, 10, propMaxDist) < 0) continue;
         const i = bbC++;
         writeMat(this.billboardInst, i, bb);
         bbTiles[i] = bb.boardIndex;
       }
-      for (const cr of chunk.harborCranes) {
-        if (craneC < MAX_CRANES) writeMat(this.craneInst, craneC++, cr);
+      for (let k = 0; k < chunk.harborCranes.length; k++) {
+        const cr = chunk.harborCranes[k];
+        if (craneC < MAX_CRANES && this.isPropVisible(cr.absPos, 24, propMaxDist * 1.4) >= 0) {
+          writeMat(this.craneInst, craneC++, cr);
+        }
       }
-      for (const bs of chunk.biomeStructs) {
+      for (let k = 0; k < chunk.biomeStructs.length; k++) {
+        const bs = chunk.biomeStructs[k];
+        if (this.isPropVisible(bs.absPos, 12, propMaxDist * 1.1) < 0) continue;
         if (bs.kind === 'shack' && shackC < MAX_BIOME_STRUCTS) {
           writeMat(this.surfShackInst, shackC++, bs);
         } else if (bs.kind === 'lodge' && lodgeC < MAX_BIOME_STRUCTS) {
@@ -909,25 +1091,56 @@ varying float vSignEmit;`
           writeMat(this.snowshedInst, snowC++, bs);
         }
       }
-      for (const gSeg of chunk.guardrailSegs) {
-        if (guardC < MAX_GUARDRAIL_SEGS) writeMat(this.guardrailInst, guardC++, gSeg);
+      for (let k = 0; k < chunk.guardrailSegs.length; k++) {
+        const gSeg = chunk.guardrailSegs[k];
+        const dist = this.isPropVisible(gSeg.absPos, 4, propMaxDist * 0.92);
+        if (dist < 0) continue;
+        if ((this.mobileMode || dist > shadowLodDist) && guardLodC < MAX_GUARDRAIL_SEGS) {
+          writeMat(this.guardrailLodInst, guardLodC++, gSeg);
+        } else if (guardC < MAX_GUARDRAIL_SEGS) {
+          writeMat(this.guardrailInst, guardC++, gSeg);
+        }
       }
-      for (const jb of chunk.jerseyBarriers) {
-        if (jerseyC < MAX_JERSEY_BARRIERS) writeMat(this.jerseyBarrierInst, jerseyC++, jb);
+      for (let k = 0; k < chunk.jerseyBarriers.length; k++) {
+        const jb = chunk.jerseyBarriers[k];
+        const dist = this.isPropVisible(jb.absPos, 4, propMaxDist * 0.92);
+        if (dist < 0) continue;
+        if ((this.mobileMode || dist > shadowLodDist) && jerseyLodC < MAX_JERSEY_BARRIERS) {
+          writeMat(this.jerseyBarrierLodInst, jerseyLodC++, jb);
+        } else if (jerseyC < MAX_JERSEY_BARRIERS) {
+          writeMat(this.jerseyBarrierInst, jerseyC++, jb);
+        }
       }
-      for (const ch of chunk.chevrons) {
-        if (chevC < MAX_CHEVRONS) writeMat(this.chevronInst, chevC++, ch);
+      for (let k = 0; k < chunk.chevrons.length; k++) {
+        const ch = chunk.chevrons[k];
+        if (chevC < MAX_CHEVRONS && this.isPropVisible(ch.absPos, 3, propMaxDist * 0.85) >= 0) {
+          writeMat(this.chevronInst, chevC++, ch);
+        }
       }
-      for (const tp of chunk.tunnelPortals) {
-        if (portalC < MAX_TUNNEL_PORTALS) writeMat(this.tunnelPortalInst, portalC++, tp);
+      for (let k = 0; k < chunk.tunnelPortals.length; k++) {
+        const tp = chunk.tunnelPortals[k];
+        if (portalC < MAX_TUNNEL_PORTALS && this.isPropVisible(tp.absPos, 20, propMaxDist * 1.3) >= 0) {
+          writeMat(this.tunnelPortalInst, portalC++, tp);
+        }
       }
     }
 
-    // String sagging catenary cables pole-to-pole per road side across chunk borders
-    for (const side of [-1, 1] as const) {
-      const sidePoles = allWoodPoles
-        .filter((p) => p.side === side)
-        .sort((a, b) => a.uCoord - b.uCoord);
+    // String sagging catenary cables pole-to-pole per road side (zero allocations)
+    const leftPoles = this.tmpWoodPolesLeft;
+    const rightPoles = this.tmpWoodPolesRight;
+    leftPoles.length = 0;
+    rightPoles.length = 0;
+    for (let i = 0; i < allWoodPoles.length; i++) {
+      const p = allWoodPoles[i];
+      if (p.side < 0) leftPoles.push(p);
+      else rightPoles.push(p);
+    }
+    const sortByU = (a: WoodPolePlacement, b: WoodPolePlacement) => a.uCoord - b.uCoord;
+    leftPoles.sort(sortByU);
+    rightPoles.sort(sortByU);
+
+    for (let sIdx = 0; sIdx < 2; sIdx++) {
+      const sidePoles = sIdx === 0 ? leftPoles : rightPoles;
       for (let i = 0; i < sidePoles.length - 1; i++) {
         const p0 = sidePoles[i];
         const p1 = sidePoles[i + 1];
@@ -964,6 +1177,7 @@ varying float vSignEmit;`
     finalize(this.medianGantryInst, medC);
     finalize(this.woodPoleInst, woodC);
     finalize(this.woodPoleTransInst, woodTransC);
+    finalize(this.woodPoleLodInst, woodLodC);
     finalize(this.catenaryInst, catC);
     finalize(this.bollardInst, bolC);
     finalize(this.lampLensInst, lampC);
@@ -973,6 +1187,7 @@ varying float vSignEmit;`
     finalize(this.signInst, signC);
     finalize(this.signPostInst, postC);
     finalize(this.signGantryInst, gantryC);
+    finalize(this.signGantryLodInst, gantryLodC);
     finalize(this.tunnelFanShroudInst, fanC);
     finalize(this.tunnelFanRotorInst, fanC);
     finalize(this.cityTowerInst, towerC);
@@ -984,11 +1199,13 @@ varying float vSignEmit;`
     finalize(this.desertRockInst, rockC);
     finalize(this.snowshedInst, snowC);
     finalize(this.guardrailInst, this.useBlenderGuardrails ? guardC : 0);
+    finalize(this.guardrailLodInst, this.useBlenderGuardrails ? guardLodC : 0);
     finalize(this.jerseyBarrierInst, this.useBlenderJerseyBarriers ? jerseyC : 0);
+    finalize(this.jerseyBarrierLodInst, this.useBlenderJerseyBarriers ? jerseyLodC : 0);
     finalize(this.chevronInst, this.useBlenderChevrons ? chevC : 0);
     finalize(this.tunnelPortalInst, this.useBlenderPortals ? portalC : 0);
-    finalize(this.signGantryPanelLInst, this.useBlenderGantries ? gantryC : 0);
-    finalize(this.signGantryPanelRInst, this.useBlenderGantries ? gantryC : 0);
+    finalize(this.signGantryPanelLInst, this.useBlenderGantries ? gantryPanelC : 0);
+    finalize(this.signGantryPanelRInst, this.useBlenderGantries ? gantryPanelC : 0);
 
     if (lampC > 0) {
       this.haloColorAttr.needsUpdate = true;
@@ -1034,6 +1251,8 @@ varying float vSignEmit;`
       anchorAbs,
       group,
       geometries,
+      guardrailMesh: null,
+      concreteMesh: null,
       drawCallCount: 0,
       cobraPoles: [],
       medianGantries: [],
@@ -1062,10 +1281,11 @@ varying float vSignEmit;`
       const guardrailGeo = this.buildChunkGuardrailGeometry(uStart, du, anchorAbs, data.reflectors);
       if (guardrailGeo) {
         const mesh = new THREE.Mesh(guardrailGeo, this.vertexColorMat);
-        mesh.castShadow = true;
+        mesh.castShadow = !this.mobileMode;
         mesh.receiveShadow = true;
         group.add(mesh);
         geometries.push(guardrailGeo);
+        data.guardrailMesh = mesh;
         drawCallCount++;
       }
     }
@@ -1079,10 +1299,11 @@ varying float vSignEmit;`
     );
     if (concreteGeo) {
       const cMesh = new THREE.Mesh(concreteGeo, this.concreteMat);
-      cMesh.castShadow = true;
+      cMesh.castShadow = !this.mobileMode;
       cMesh.receiveShadow = true;
       group.add(cMesh);
       geometries.push(concreteGeo);
+      data.concreteMesh = cMesh;
       drawCallCount++;
     }
     if (tunnelTileGeo) {
@@ -2252,7 +2473,7 @@ varying float vSignEmit;`
         if (terr.slope < 0.35) {
           const sQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw + Math.PI * 0.5, 0));
           data.biomeStructs.push({
-            absPos: new THREE.Vector3(absX, terr.height, absZ),
+            absPos: new THREE.Vector3(absX, terr.height - 0.38, absZ),
             quat: sQ,
             scale: new THREE.Vector3(1, 1, 1),
             kind: 'shack',
@@ -2280,7 +2501,7 @@ varying float vSignEmit;`
           if (terr.slope < 0.42) {
             const lQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw + h * 0.4, 0));
             data.biomeStructs.push({
-              absPos: new THREE.Vector3(absX, terr.height, absZ),
+              absPos: new THREE.Vector3(absX, terr.height - 0.42, absZ),
               quat: lQ,
               scale: new THREE.Vector3(1, 1, 1),
               kind: 'lodge',
@@ -2300,7 +2521,7 @@ varying float vSignEmit;`
           if (terr.slope < 0.32) {
             const dQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0));
             data.biomeStructs.push({
-              absPos: new THREE.Vector3(absX, terr.height, absZ),
+              absPos: new THREE.Vector3(absX, terr.height - 0.35, absZ),
               quat: dQ,
               scale: new THREE.Vector3(1, 1, 1),
               kind: 'tank',
@@ -2516,6 +2737,8 @@ varying float vSignEmit;`
         const texR = this.createHighwayPanelTexture('PACIFIC COAST', 'GOLDEN COVE   2 KM ↗', 'EXIT 42');
         const matL = new THREE.MeshStandardMaterial({ map: texL, roughness: 0.42, metalness: 0.1 });
         const matR = new THREE.MeshStandardMaterial({ map: texR, roughness: 0.42, metalness: 0.1 });
+        normalizeMaterialTextureSpaces(matL);
+        normalizeMaterialTextureSpaces(matR);
         this.signGantryPanelLInst.geometry = pL.geometry;
         this.signGantryPanelLInst.material = matL;
         this.signGantryPanelRInst.geometry = pR.geometry;
@@ -2557,6 +2780,7 @@ varying float vSignEmit;`
       this.medianGantryInst,
       this.woodPoleInst,
       this.woodPoleTransInst,
+      this.woodPoleLodInst,
       this.catenaryInst,
       this.bollardInst,
       this.lampLensInst,
@@ -2566,6 +2790,7 @@ varying float vSignEmit;`
       this.signInst,
       this.signPostInst,
       this.signGantryInst,
+      this.signGantryLodInst,
       this.signGantryPanelLInst,
       this.signGantryPanelRInst,
       this.tunnelFanShroudInst,
@@ -2579,7 +2804,9 @@ varying float vSignEmit;`
       this.desertRockInst,
       this.snowshedInst,
       this.guardrailInst,
+      this.guardrailLodInst,
       this.jerseyBarrierInst,
+      this.jerseyBarrierLodInst,
       this.chevronInst,
       this.tunnelPortalInst,
     ];

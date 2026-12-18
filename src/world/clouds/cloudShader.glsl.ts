@@ -20,6 +20,8 @@ export const CLOUD_RAYMARCH_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uSunColor;
   uniform vec3 uSkyZenithColor;
   uniform vec3 uSkyHorizonColor;
+  uniform vec3 uCloudUnderColor;
+  uniform vec3 uCloudSilverColor;
   uniform float uCloudCoverage;
   uniform float uCloudDensity;
   uniform float uCloudAltitudeMin;
@@ -289,7 +291,7 @@ export const CLOUD_RAYMARCH_FRAGMENT_SHADER = /* glsl */ `
     }
 
     float tEnd = tEnter + maxSpan;
-    int stepBudget = int(clamp(uMaxSteps, 32.0, 48.0));
+    int stepBudget = int(clamp(uMaxSteps, 12.0, 22.0));
     float baseStep = maxSpan / float(stepBudget);
 
     // Screen-space blue-noise jitter animated with golden ratio to eliminate banding
@@ -326,7 +328,7 @@ export const CLOUD_RAYMARCH_FRAGMENT_SHADER = /* glsl */ `
     bool inCloud = false;
     int emptyStreak = 0;
 
-    for (int i = 0; i < 48; i++) {
+    for (int i = 0; i < 22; i++) {
       if (i >= stepBudget || t >= tEnd || transmittance < 0.012) break;
 
       float sampleAlt = evalCurvedAltitude(uCameraWorldPos.y, rayDir.y, t);
@@ -351,17 +353,17 @@ export const CLOUD_RAYMARCH_FRAGMENT_SHADER = /* glsl */ `
       if (!inCloud) {
         if (cheapDens > 0.0015) {
           // Backstep cleanly onto cloud boundary and switch to fine sampling
-          t = max(tEnter + baseStep * 0.05 * jitter, t - baseStep * 0.75);
+          t = max(tEnter + baseStep * 0.05 * jitter, t - baseStep * 0.65);
           inCloud = true;
           emptyStreak = 0;
           continue;
         }
-        t += baseStep * 1.65;
+        t += baseStep * 1.35;
         continue;
       }
 
       float density = sampleCloudDensityFull(shapedBase, cirrusDens, moist, h, shapeCoord, windDir);
-      float ds = baseStep * 0.85;
+      float ds = baseStep * 0.90;
 
       if (density > 0.0015) {
         emptyStreak = 0;
@@ -388,20 +390,22 @@ export const CLOUD_RAYMARCH_FRAGMENT_SHADER = /* glsl */ `
         float directAtten = max(beer * powderMod, multiScatter * (0.45 + 0.55 * powder));
 
         // Dual-Lobe Henyey-Greenstein + crisp forward silver/golden-lining rim
-        float hgRim = henyeyGreenstein(cosTheta, 0.88) * exp(-lightOD * 0.55) * 0.24;
+        float hgRim = henyeyGreenstein(cosTheta, 0.88) * exp(-lightOD * 0.55) * 0.28;
         float phase = 0.66 * hgFwd + 0.34 * hgBack + hgRim;
 
-        vec3 directLight = sunBaseColor * directAtten * phase * 3.85 * mix(1.0, 0.58, uWetness);
+        vec3 silverBase = mix(uCloudSilverColor, sunBaseColor, 0.35);
+        vec3 silverColor = mix(silverBase, sunBaseColor, nightBlend);
+        vec3 directLight = silverColor * directAtten * phase * 3.65 * mix(1.0, 0.56, uWetness);
 
-        // Ambient sky-zenith top illumination + warm horizon/ground bounce undersides
-        float heightAO = mix(0.46, 1.0, smoothstep(0.0, 0.58, h));
-        vec3 zenithAmb = uSkyZenithColor * (0.44 + 0.54 * h);
-        vec3 horizonBounce = uSkyHorizonColor * (0.48 + 0.34 * (1.0 - h));
-        vec3 ambient = mix(horizonBounce, zenithAmb, smoothstep(0.05, 0.85, h)) * heightAO;
-        ambient *= mix(1.0, 0.25, uNightFactor) * mix(1.0, 0.72, uWetness);
-        ambient += vec3(0.10, 0.15, 0.26) * (0.28 * uNightFactor);
+        // Cool slate-blue ambient undersides (#6E88AC) vs crisp sunlit zenith top illumination
+        float heightAO = mix(0.62, 1.0, smoothstep(0.0, 0.58, h));
+        vec3 coolUnder = mix(uCloudUnderColor, uSkyZenithColor * 0.72, 0.22);
+        vec3 zenithTop = mix(uCloudUnderColor * 1.12, max(uSkyZenithColor * 1.25, uCloudUnderColor * 1.05), 0.55 + 0.45 * h);
+        vec3 ambient = mix(coolUnder, zenithTop, smoothstep(0.08, 0.88, h)) * heightAO;
+        ambient *= mix(1.0, 0.24, uNightFactor) * mix(1.0, 0.70, uWetness);
+        ambient += vec3(0.09, 0.14, 0.24) * (0.28 * uNightFactor);
 
-        vec3 stepLight = directLight + ambient * (0.84 + 0.34 * multiScatter);
+        vec3 stepLight = directLight + ambient * (0.86 + 0.34 * multiScatter);
 
         // Energy-conserving volumetric step integral
         float alphaStep = 1.0 - stepTrans;
@@ -411,7 +415,7 @@ export const CLOUD_RAYMARCH_FRAGMENT_SHADER = /* glsl */ `
         transmittance *= stepTrans;
       } else {
         emptyStreak++;
-        if (emptyStreak >= 3) {
+        if (emptyStreak >= 2) {
           inCloud = false;
         }
       }
@@ -444,7 +448,7 @@ export const CLOUD_RAYMARCH_FRAGMENT_SHADER = /* glsl */ `
         float lumaCurr = dot(currPremul.rgb, vec3(0.299, 0.587, 0.114));
         float lumaHist = dot(hist.rgb, vec3(0.299, 0.587, 0.114));
         float lumaDiff = abs(lumaCurr - lumaHist) / max(0.25, max(lumaCurr, lumaHist));
-        float blend = clamp(uTemporalBlend + motion * 1.9 + alphaDiff * 0.55 + lumaDiff * 0.28, 0.08, 0.88);
+        float blend = clamp(uTemporalBlend + motion * 1.65 + alphaDiff * 0.48 + lumaDiff * 0.22, 0.08, 0.85);
         finalPremul = mix(hist, currPremul, blend);
       }
     }

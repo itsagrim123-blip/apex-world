@@ -1,4 +1,5 @@
 import type * as THREE from 'three';
+import { VEHICLE_AXIS_GROUND_RULE } from '../core/PerfAndLookSpec';
 import type { SurfaceType } from '../types/sim';
 
 /**
@@ -9,8 +10,8 @@ import type { SurfaceType } from '../types/sim';
 export const CANNON_DEMO_REFERENCE_PARAMS = {
   gravityY: -9.82,
   solverIterations: 20,
-  fixedTimeStep: 1 / 120,
-  maxSubSteps: 5,
+  fixedTimeStep: 1 / 90,
+  maxSubSteps: 3,
   // Reference demo body/wheel baseline
   demoChassisMassKg: 4,
   demoWheelMassKg: 1,
@@ -31,14 +32,14 @@ export const CANNON_DEMO_REFERENCE_PARAMS = {
   supercarChassisHalfExtents: [0.98, 0.36, 2.18] as const,
   supercarChassisOffsetY: 0.34, // box collider raised above COM -> lowers CG for planted cornering
   supercarWheelBaseM: 2.7,
-  supercarFrontRadiusM: 0.345,
+  supercarFrontRadiusM: VEHICLE_AXIS_GROUND_RULE.frontWheelRadiusM,
   supercarFrontWidthM: 0.265,
-  supercarRearRadiusM: 0.36,
+  supercarRearRadiusM: VEHICLE_AXIS_GROUND_RULE.rearWheelRadiusM,
   supercarRearWidthM: 0.315,
   supercarFrontAxleZ: -1.36,
   supercarRearAxleZ: 1.34,
-  supercarFrontHalfTrackM: 0.85,
-  supercarRearHalfTrackM: 0.87,
+  supercarFrontHalfTrackM: Math.abs(VEHICLE_AXIS_GROUND_RULE.wheelCenters.fl[0]),
+  supercarRearHalfTrackM: Math.abs(VEHICLE_AXIS_GROUND_RULE.wheelCenters.rl[0]),
   supercarMaxSpeedMs: 92, // ~331 km/h
   supercarMaxSteerRad: Math.PI / 7, // ~25.7 deg low-speed lock
   supercarMaxSideAccel: 26.0, // high-speed lateral acceleration cap for RigidVehicle cylinder tires

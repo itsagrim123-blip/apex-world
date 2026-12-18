@@ -1,11 +1,21 @@
 import * as THREE from 'three';
 import {
+  LOOK_SPEC,
+  normalizeMaterialTextureSpaces,
+  VEHICLE_AXIS_GROUND_RULE,
+} from '../core/PerfAndLookSpec';
+import {
   enforceWheelSuspensionBounds,
   fixPlayerCarMesh,
+  type CarMeshFixReport,
   type WheelSuspensionBoundsResult,
 } from '../engine/car/CarMeshFixer';
 import { RendererOptimizer } from '../engine/RendererOptimizer';
 import type { ProceduralTextureSet } from '../engine/ProceduralTextures';
+import {
+  applyPaintFlakeAndRainShader,
+  type PaintFlakeAndRainHandle,
+} from '../shaders/CarSurfaceShader';
 import {
   createHeadlightConeGeometry,
   createHeadlightConeMaterial,
@@ -514,7 +524,7 @@ function createWheelAssembly(
   camberGroup.add(spinGroup);
   spinGroup.add(defaultRimGroup);
 
-  const radius = isFront ? 0.345 : 0.36;
+  const radius = isFront ? VEHICLE_AXIS_GROUND_RULE.frontWheelRadiusM : VEHICLE_AXIS_GROUND_RULE.rearWheelRadiusM;
   const width = isFront ? 0.265 : 0.315;
   const sideSign = isLeft ? -1 : 1;
 
@@ -531,12 +541,13 @@ function createWheelAssembly(
   tireGeo.rotateZ(Math.PI / 2);
 
   const tireMat = new THREE.MeshStandardMaterial({
-    color: 0x15171b,
-    roughness: 0.74,
-    metalness: 0.05,
+    color: LOOK_SPEC.vehicleMaterials.tireRubberHex,
+    roughness: LOOK_SPEC.vehicleMaterials.tireRoughness,
+    metalness: 0.04,
     normalMap: textures.tireNormal,
     normalScale: new THREE.Vector2(0.85, 0.85),
   });
+  normalizeMaterialTextureSpaces(tireMat);
   const tireMesh = new THREE.Mesh(tireGeo, tireMat);
   tireMesh.castShadow = true;
   tireMesh.receiveShadow = true;
@@ -644,6 +655,7 @@ function createWheelAssembly(
     emissive: new THREE.Color('#ff3d00'),
     emissiveIntensity: 0,
   });
+  normalizeMaterialTextureSpaces(rotorMat);
   const rotorGeo = new THREE.CylinderGeometry(rimRadius * 0.84, rimRadius * 0.84, 0.028, 32);
   rotorGeo.rotateZ(Math.PI / 2);
   const rotorMesh = new THREE.Mesh(rotorGeo, rotorMat);
@@ -778,44 +790,47 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
   const dashTex = new THREE.CanvasTexture(dashCanvas);
   dashTex.colorSpace = THREE.SRGBColorSpace;
 
-  // Materials
+  // Materials (calibrated via LOOK_SPEC.vehicleMaterials & texture color-space discipline)
   const paintMat = trackMat(
     new THREE.MeshPhysicalMaterial({
       color: new THREE.Color('#c8102e'),
-      metalness: 0.52,
-      roughness: 0.15,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
+      metalness: LOOK_SPEC.vehicleMaterials.paintMetalness,
+      roughness: LOOK_SPEC.vehicleMaterials.paintRoughness,
+      clearcoat: LOOK_SPEC.vehicleMaterials.paintClearcoat,
+      clearcoatRoughness: LOOK_SPEC.vehicleMaterials.paintClearcoatRoughness,
       reflectivity: 0.95,
-      envMapIntensity: 0.85,
+      envMapIntensity: LOOK_SPEC.vehicleMaterials.paintEnvMapIntensity,
     })
   );
 
   const carbonMat = trackMat(
     new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color(LOOK_SPEC.vehicleMaterials.carbonColorHex),
       map: textures.carbonAlbedo,
       normalMap: textures.carbonNormal,
       normalScale: new THREE.Vector2(0.38, 0.38),
       roughnessMap: textures.carbonRoughness,
-      metalness: 0.18,
-      roughness: 0.44,
-      clearcoat: 0.46,
+      metalness: LOOK_SPEC.vehicleMaterials.carbonMetalness,
+      roughness: LOOK_SPEC.vehicleMaterials.carbonRoughness,
+      clearcoat: LOOK_SPEC.vehicleMaterials.carbonClearcoat,
       clearcoatRoughness: 0.28,
-      envMapIntensity: 0.58,
+      envMapIntensity: 0.72,
     })
   );
+  normalizeMaterialTextureSpaces(carbonMat);
 
   // FrontSide glass ensures crystal-clear unobstructed Cockpit Cam view looking forward out windshield
   const glassMat = trackMat(
     new THREE.MeshPhysicalMaterial({
-      color: 0x0b1220,
-      metalness: 0.08,
-      roughness: 0.03,
+      color: new THREE.Color(LOOK_SPEC.vehicleMaterials.glassColorHex),
+      metalness: LOOK_SPEC.vehicleMaterials.glassMetalness,
+      roughness: LOOK_SPEC.vehicleMaterials.glassRoughness,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.02,
+      clearcoatRoughness: 0.03,
       transparent: true,
-      opacity: 0.44,
-      envMapIntensity: 2.0,
+      depthWrite: false,
+      opacity: LOOK_SPEC.vehicleMaterials.glassOpacity,
+      envMapIntensity: LOOK_SPEC.vehicleMaterials.glassEnvMapIntensity,
       side: THREE.FrontSide,
     })
   );
@@ -1001,6 +1016,7 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
   // 5. Curved Teardrop Glasshouse + Slim A-Pillars + Roof Spine + Flying Rear Buttresses
   const windshieldGeo = trackGeo(createTeardropCanopyGeometry());
   const windshieldMesh = new THREE.Mesh(windshieldGeo, glassMat);
+  windshieldMesh.renderOrder = 2;
   proceduralBodyGroup.add(windshieldMesh);
 
   // Slim A-pillars along true outer edge of canopy so Cockpit Cam forward view stays crystal clear
@@ -1151,6 +1167,7 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
   const engineGlass = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.68, 0.78)), glassMat);
   engineGlass.position.set(0, 0.84, 1.18);
   engineGlass.rotation.x = -Math.PI * 0.5 + 0.05;
+  engineGlass.renderOrder = 2;
   proceduralBodyGroup.add(engineGlass);
   const engineLouverGeo = trackGeo(new THREE.BoxGeometry(0.66, 0.015, 0.08));
   for (let l = 0; l < 4; l++) {
@@ -1460,11 +1477,12 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
   });
 
   // 13. Four Independent Concave Multi-Spoke Wheel + Brake Rotor + Caliper Assemblies
+  const wc = VEHICLE_AXIS_GROUND_RULE.wheelCenters;
   const wheelDefs: Array<{ isFront: boolean; isLeft: boolean; x: number; z: number }> = [
-    { isFront: true, isLeft: true, x: -0.85, z: -1.36 },
-    { isFront: true, isLeft: false, x: 0.85, z: -1.36 },
-    { isFront: false, isLeft: true, x: -0.87, z: 1.34 },
-    { isFront: false, isLeft: false, x: 0.87, z: 1.34 },
+    { isFront: true, isLeft: true, x: wc.fl[0], z: wc.fl[2] },
+    { isFront: true, isLeft: false, x: wc.fr[0], z: wc.fr[2] },
+    { isFront: false, isLeft: true, x: wc.rl[0], z: wc.rl[2] },
+    { isFront: false, isLeft: false, x: wc.rr[0], z: wc.rr[2] },
   ];
   const wheelRigs = wheelDefs.map((wd) => {
     const rig = createWheelAssembly(wd.isFront, wd.isLeft, textures, caliperMat, disposables);
@@ -1481,8 +1499,11 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
   });
 
   let customModelGroup: THREE.Group | null = null;
+  let customFixReport: CarMeshFixReport | null = null;
   let customPaintMats: THREE.MeshStandardMaterial[] = [];
+  let customPaintFlakeHandles: PaintFlakeAndRainHandle[] = [];
   let customCaliperMats: THREE.MeshStandardMaterial[] = [];
+  let customRotorMats: THREE.MeshStandardMaterial[] = [];
   let customGlassMats: THREE.MeshStandardMaterial[] = [];
   let customHeadlightMats: THREE.MeshStandardMaterial[] = [];
   let customTaillightMats: THREE.MeshStandardMaterial[] = [];
@@ -1541,31 +1562,43 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
 
     paintMat.color.set(colorHex);
     if (finish === 'metallic') {
-      paintMat.metalness = 0.72;
-      paintMat.roughness = 0.18;
-      paintMat.clearcoat = 1.0;
-      paintMat.clearcoatRoughness = 0.05;
+      paintMat.metalness = LOOK_SPEC.vehicleMaterials.paintMetalness;
+      paintMat.roughness = LOOK_SPEC.vehicleMaterials.paintRoughness;
+      paintMat.clearcoat = LOOK_SPEC.vehicleMaterials.paintClearcoat;
+      paintMat.clearcoatRoughness = LOOK_SPEC.vehicleMaterials.paintClearcoatRoughness;
+      paintMat.envMapIntensity = LOOK_SPEC.vehicleMaterials.paintEnvMapIntensity;
       paintMat.iridescence = 0;
+      paintMat.sheen = 0;
     } else if (finish === 'matte') {
       paintMat.metalness = 0.35;
       paintMat.roughness = 0.56;
       paintMat.clearcoat = 0.08;
       paintMat.clearcoatRoughness = 0.45;
+      paintMat.envMapIntensity = 0.95;
       paintMat.iridescence = 0;
+      paintMat.sheen = 0;
     } else if (finish === 'satin') {
       paintMat.metalness = 0.62;
       paintMat.roughness = 0.34;
       paintMat.clearcoat = 0.45;
       paintMat.clearcoatRoughness = 0.22;
+      paintMat.envMapIntensity = 1.15;
       paintMat.iridescence = 0;
+      paintMat.sheen = 0.28;
+      paintMat.sheenRoughness = 0.48;
+      paintMat.sheenColor.set(colorHex).offsetHSL(0, -0.1, 0.15);
     } else {
       paintMat.metalness = 0.78;
       paintMat.roughness = 0.16;
       paintMat.clearcoat = 1.0;
       paintMat.clearcoatRoughness = 0.04;
+      paintMat.envMapIntensity = LOOK_SPEC.vehicleMaterials.paintEnvMapIntensity;
       paintMat.iridescence = 1.0;
       paintMat.iridescenceIOR = 1.38;
       paintMat.iridescenceThicknessRange = [180, 520];
+      paintMat.sheen = 0.55;
+      paintMat.sheenRoughness = 0.28;
+      paintMat.sheenColor.set(colorHex).offsetHSL(0.16, 0.15, 0.14);
     }
     paintMat.needsUpdate = true;
 
@@ -1573,6 +1606,7 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
       cm.color.set(colorHex);
       cm.metalness = paintMat.metalness;
       cm.roughness = paintMat.roughness;
+      cm.envMapIntensity = paintMat.envMapIntensity;
       if ((cm as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
         const pm = cm as THREE.MeshPhysicalMaterial;
         pm.clearcoat = paintMat.clearcoat;
@@ -1580,6 +1614,9 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
         pm.iridescence = paintMat.iridescence;
         pm.iridescenceIOR = paintMat.iridescenceIOR;
         pm.iridescenceThicknessRange = paintMat.iridescenceThicknessRange;
+        pm.sheen = paintMat.sheen;
+        pm.sheenRoughness = paintMat.sheenRoughness;
+        pm.sheenColor.copy(paintMat.sheenColor);
       }
       cm.needsUpdate = true;
     }
@@ -1626,12 +1663,18 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
         chassisGroup.remove(customModelGroup);
         customModelGroup = null;
       }
+      if (customFixReport) {
+        customFixReport.dispose();
+        customFixReport = null;
+      }
       if (customFlameGroup) {
         chassisGroup.remove(customFlameGroup);
         customFlameGroup = null;
       }
       customPaintMats = [];
+      customPaintFlakeHandles = [];
       customCaliperMats = [];
+      customRotorMats = [];
       customGlassMats = [];
       customHeadlightMats = [];
       customTaillightMats = [];
@@ -1642,6 +1685,8 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
 
       if (model) {
         proceduralBodyGroup.visible = false;
+        // Ensure GLB wheel/rotor/caliper pivots, PBR materials, texture color spaces, and shadows are repaired
+        customFixReport = fixPlayerCarMesh(model, { isCustomGlb: true });
         customModelGroup = model;
         chassisGroup.add(model);
         for (const wr of wheelRigs) wr.steerGroup.visible = false;
@@ -1656,13 +1701,29 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
           const nLower = mesh.name.toLowerCase();
           for (const m of mats) {
             if (!m) continue;
+            normalizeMaterialTextureSpaces(m);
             const std = m as THREE.MeshStandardMaterial;
             if (/paint_player|paint_body/i.test(m.name) || /paint_body/i.test(mesh.name)) {
-              if (!customPaintMats.includes(std)) customPaintMats.push(std);
+              if (!customPaintMats.includes(std)) {
+                customPaintMats.push(std);
+                if ((std as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
+                  const pm = std as THREE.MeshPhysicalMaterial;
+                  let handle = pm.userData._flakeShaderHandle as PaintFlakeAndRainHandle | undefined;
+                  if (!handle) {
+                    handle = applyPaintFlakeAndRainShader(pm);
+                    pm.userData._flakeShaderHandle = handle;
+                  }
+                  customPaintFlakeHandles.push(handle);
+                }
+              }
             } else if (/brake_caliper/i.test(m.name) || /caliper/i.test(mesh.name)) {
               if (!customCaliperMats.includes(std)) customCaliperMats.push(std);
+            } else if (/brake_rotor/i.test(m.name) || /rotor_/i.test(nLower)) {
+              if (!customRotorMats.includes(std)) customRotorMats.push(std);
             } else if (/glass_tinted/i.test(m.name) || /glass_windows/i.test(mesh.name)) {
               std.transparent = true;
+              std.depthWrite = false;
+              mesh.renderOrder = Math.max(mesh.renderOrder, 2);
               if (!customGlassMats.includes(std)) customGlassMats.push(std);
             } else if (/headlight_emitter/i.test(m.name) || /headlight_emitter/i.test(mesh.name)) {
               if (!customHeadlightMats.includes(std)) customHeadlightMats.push(std);
@@ -1717,13 +1778,29 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
         customActiveSpoiler.rotation.x = -activeWingAngleRad;
       }
 
-      // Sync custom GLB caliper & glass colors with ModularKitSystem handles
+      // Sync custom GLB caliper, glass, and paint flake shader uniforms
       for (const cm of customCaliperMats) {
         cm.color.copy(caliperMat.color);
       }
       for (const gm of customGlassMats) {
         gm.opacity = glassMat.opacity;
         gm.color.copy(glassMat.color);
+        gm.depthWrite = false;
+        gm.roughness = LOOK_SPEC.vehicleMaterials.glassRoughness;
+        gm.envMapIntensity = LOOK_SPEC.vehicleMaterials.glassEnvMapIntensity;
+      }
+      const flakeStrength =
+        tuning.paintFinish === 'matte' ? 0.14 : tuning.paintFinish === 'satin' ? 0.28 : 0.42;
+      const speedMs = speedKmh / 3.6;
+      const rainBeading = rainFactor > 0.04 ? Math.min(1, rainFactor) : 0;
+      for (let i = 0; i < customPaintFlakeHandles.length; i++) {
+        customPaintFlakeHandles[i].setParams({
+          timeSec: time,
+          speedMs,
+          rainBeading,
+          flakeStrength,
+          flakeScale: 240,
+        });
       }
 
       // Steering wheel rotation inside cockpit
@@ -1737,6 +1814,7 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
       for (let i = 0; i < 4; i++) tmpCompRaw[i] = wheels[i].hubOffsetY - REST_HUB_Y;
       enforceWheelSuspensionBounds(rawFrontSteer, tmpCompRaw, 0.085, 0.055, 0.56, tmpSuspensionBounds);
 
+      let maxBrakeTempC = 65;
       for (let i = 0; i < 4; i++) {
         const w = wheels[i];
         const rig = wheelRigs[i];
@@ -1745,6 +1823,7 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
           ? -THREE.MathUtils.clamp(w.steerAngleRad, -0.56, 0.56)
           : -w.steerAngleRad;
         rig.spinGroup.rotation.x = w.spinAngle;
+        if (w.brakeTempC > maxBrakeTempC) maxBrakeTempC = w.brakeTempC;
 
         // Glow brake discs fiery orange-red above ~340C -> 880C
         const heatNorm = THREE.MathUtils.clamp((w.brakeTempC - 340) / 520, 0, 1);
@@ -1755,6 +1834,18 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
         );
         rig.rotorMat.emissive.copy(tmpGlowColor);
         rig.rotorMat.emissiveIntensity = heatNorm * heatNorm * 4.2;
+      }
+      if (customRotorMats.length > 0) {
+        const customHeatNorm = THREE.MathUtils.clamp((maxBrakeTempC - 340) / 520, 0, 1);
+        tmpGlowColor.setHSL(
+          THREE.MathUtils.lerp(0.015, 0.085, customHeatNorm),
+          1.0,
+          THREE.MathUtils.lerp(0.32, 0.56, customHeatNorm)
+        );
+        for (const rm of customRotorMats) {
+          rm.emissive.copy(tmpGlowColor);
+          rm.emissiveIntensity = customHeatNorm * customHeatNorm * 4.2;
+        }
       }
 
       // Tail-light & layered 3D brake blades (deep crimson core -> HDR crimson bloom on braking)
@@ -1837,6 +1928,7 @@ export function createSupercarVisuals(textures: ProceduralTextureSet): SupercarV
     },
     dispose: () => {
       carFixReport.dispose();
+      customFixReport?.dispose();
       dashTex.dispose();
       for (const g of disposables.geos) g.dispose();
       for (const m of disposables.mats) m.dispose();

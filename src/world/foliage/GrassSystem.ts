@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LOOK_SPEC, PERF_BUDGET, normalizeMaterialTextureSpaces } from '../../core/PerfAndLookSpec';
 import type { GraphicsPreset } from '../../types/sim';
 import { WorldEnvironmentState } from '../WorldEnvironmentState';
 import {
@@ -12,24 +13,31 @@ import {
 } from '../WorldQuery';
 
 const SLICE_LENGTH_M = 28;
-const ACTIVE_SLOTS = 6; // 6 * 28m = 168m window around camera
-const MAX_TUFTS_PER_SLOT = 20000; // 6 * 20,000 = 120,000 active grass tufts
-const MAX_FLORA_PER_TYPE = 3750; // 4 types * 3,750 = 15,000 understory flora
+const ACTIVE_SLOTS = 6; // Max 6 * 28m = 168m window around camera
+const MAX_TUFTS_PER_SLOT = 10000; // Covers PERF_BUDGET.desktop.grassMaxInstances (38,000) across 4-5 active slices
+const MAX_FLORA_PER_TYPE = 1500;
 const BEHIND_DISPOSE_M = 250;
+const Z_BANDS = 56;
+const LAT_SAMPLES_PER_ROW = 260;
 
-const QUALITY_TUFT_CAP: Record<GraphicsPreset, number> = {
-  ultra: 20000,
-  high: 14500,
-  balanced: 9000,
-  performance: 4500,
+const QUALITY_SCALE: Record<GraphicsPreset, number> = {
+  ultra: 1.0,
+  high: 0.85,
+  balanced: 0.65,
+  performance: 0.42,
 };
 
-const QUALITY_FLORA_CAP: Record<GraphicsPreset, number> = {
-  ultra: 3750,
-  high: 2800,
-  balanced: 1800,
-  performance: 900,
-};
+function copyFloat32Range(
+  dst: Float32Array,
+  dstOffset: number,
+  src: Float32Array,
+  srcOffset: number,
+  length: number
+): void {
+  for (let i = 0; i < length; i++) {
+    dst[dstOffset + i] = src[srcOffset + i];
+  }
+}
 
 interface GrassSliceData {
   sliceIdx: number;
@@ -430,6 +438,7 @@ function createFoliageWindMaterial(fadeStartM: number, fadeEndM: number): THREE.
     side: THREE.DoubleSide,
     envMapIntensity: 0.55,
   });
+  normalizeMaterialTextureSpaces(mat);
 
   mat.customProgramCacheKey = () => `apex_foliage_wind_${fadeStartM}_${fadeEndM}`;
 
@@ -442,6 +451,7 @@ function createFoliageWindMaterial(fadeStartM: number, fadeEndM: number): THREE.
     WorldEnvironmentState.bindUniforms(shader.uniforms);
     shader.uniforms.uFadeStart = fadeStartUniform;
     shader.uniforms.uFadeEnd = fadeEndUniform;
+    shader.uniforms.uBacklitStrength = { value: LOOK_SPEC.foliage.foliageBacklitStrength };
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -533,6 +543,7 @@ function createFoliageWindMaterial(fadeStartM: number, fadeEndM: number): THREE.
         uniform vec3 uSunDirection;
         uniform vec3 uSunColor;
         uniform float uNightFactor;
+        uniform float uBacklitStrength;
         varying float vBladeHeight;
         varying float vSeed;
         `
@@ -556,7 +567,7 @@ function createFoliageWindMaterial(fadeStartM: number, fadeEndM: number): THREE.
         vec3 viewDirW = normalize((vec4(normalize(vViewPosition), 0.0) * viewMatrix).xyz);
         float backScatter = pow(max(0.0, dot(viewDirW, -normalize(uSunDirection))), 3.0);
         float tipTranslucency = (0.25 + 0.75 * vBladeHeight) * (1.0 - uNightFactor * 0.85);
-        totalEmissiveRadiance += diffuseColor.rgb * uSunColor * (backScatter * tipTranslucency * 0.58);
+        totalEmissiveRadiance += diffuseColor.rgb * uSunColor * (backScatter * tipTranslucency * uBacklitStrength);
         `
       );
   };
@@ -646,9 +657,24 @@ export class GrassSystem {
 
   private activeTuftsTotal = 0;
   private activeFloraTotal = 0;
-  private lastWindowKey = '';
+  private lastMinSlice = Number.NaN;
+  private lastMaxSlice = Number.NaN;
+  private lastScaleBucket = -1;
   private lastQuality: GraphicsPreset = 'high';
-  private lastDensityScale = 1.0;
+  private lastIsMobile = false;
+  private mobileMode = false;
+
+  private readonly floraCountsAgg = new Int32Array(4);
+  private readonly zBandBaseZ = new Float32Array(Z_BANDS);
+  private readonly zBandRoadX = new Float32Array(Z_BANDS);
+  private readonly zBandRightX = new Float32Array(Z_BANDS);
+  private readonly zBandHalfDrivable = new Float32Array(Z_BANDS);
+  private readonly zBandIsTunnel = new Uint8Array(Z_BANDS);
+  private readonly zBandBiomeDensity = new Float32Array(Z_BANDS);
+  private readonly zBandMetroW = new Float32Array(Z_BANDS);
+  private readonly zBandAlpineW = new Float32Array(Z_BANDS);
+  private readonly zBandDesertW = new Float32Array(Z_BANDS);
+  private readonly zBandCoastalW = new Float32Array(Z_BANDS);
 
   private readonly tmpMat4 = new THREE.Matrix4();
   private readonly tmpQuat = new THREE.Quaternion();
@@ -673,6 +699,12 @@ export class GrassSystem {
   private readonly colBeachGrass = new THREE.Color('#9E905E');
   private readonly colSagebrush = new THREE.Color('#6F7E6A');
 
+  public setMobileMode(mobile: boolean): void {
+    if (this.mobileMode === mobile) return;
+    this.mobileMode = mobile;
+    this.lastMinSlice = Number.NaN;
+  }
+
   constructor() {
     this.container.name = 'GrassSystem';
 
@@ -684,10 +716,16 @@ export class GrassSystem {
       createSagebrushGeometry(),
     ];
 
-    this.grassMat = createFoliageWindMaterial(50.0, 65.0);
-    this.floraMat = createFoliageWindMaterial(54.0, 72.0);
+    this.grassMat = createFoliageWindMaterial(
+      PERF_BUDGET.desktop.grassFadeStartM,
+      PERF_BUDGET.desktop.grassFadeEndM
+    );
+    this.floraMat = createFoliageWindMaterial(
+      PERF_BUDGET.desktop.grassFadeStartM + 2,
+      PERF_BUDGET.desktop.grassFadeEndM + 4
+    );
 
-    // Pooled 6 chunked InstancedMesh slots (6 * 20,000 = 120,000 grass tufts capacity)
+    // Pooled 6 chunked InstancedMesh slots
     const initColor = new THREE.Color(1, 1, 1);
     for (let s = 0; s < ACTIVE_SLOTS; s++) {
       const seedArray = new Float32Array(MAX_TUFTS_PER_SLOT);
@@ -699,9 +737,11 @@ export class GrassSystem {
 
       const im = new THREE.InstancedMesh(geo, this.grassMat, MAX_TUFTS_PER_SLOT);
       im.count = 0;
+      im.visible = false;
       im.receiveShadow = true;
       im.castShadow = false;
       im.frustumCulled = true;
+      im.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 4, SLICE_LENGTH_M * 0.5), 95);
       im.setColorAt(0, initColor);
       if (im.instanceColor) im.instanceColor.setUsage(THREE.DynamicDrawUsage);
       im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -710,7 +750,7 @@ export class GrassSystem {
       this.grassSlots.push({ sliceIdx: null, mesh: im, seedAttr, seedArray });
     }
 
-    // Pooled 4 InstancedMeshes for wildflowers, valley ferns, beach grass, and sagebrush (15,000 total)
+    // Pooled 4 InstancedMeshes for wildflowers, valley ferns, beach grass, and sagebrush
     const maxFloraPool = MAX_FLORA_PER_TYPE;
     for (let t = 0; t < 4; t++) {
       const seedArray = new Float32Array(maxFloraPool);
@@ -722,6 +762,7 @@ export class GrassSystem {
 
       const im = new THREE.InstancedMesh(geo, this.floraMat, maxFloraPool);
       im.count = 0;
+      im.visible = false;
       im.receiveShadow = true;
       im.castShadow = false;
       im.frustumCulled = false;
@@ -740,53 +781,84 @@ export class GrassSystem {
     cameraPos: THREE.Vector3,
     quality: GraphicsPreset = 'high',
     densityScale = 1.0,
-    radiusM = 65
+    radiusM = PERF_BUDGET.desktop.grassFadeEndM
   ): void {
     const worldOffset = WorldEnvironmentState.uniforms.uWorldOffset.value;
     const camAbsZ = cameraPos.z + worldOffset.z;
 
     const scaleClamped = THREE.MathUtils.clamp(densityScale, 0.15, 1.0);
-    const radiusClamped = THREE.MathUtils.clamp(radiusM, 20, 72);
-    const fadeStart = Math.max(12, radiusClamped - 12);
-    if (this.grassMat.userData.uFadeStart) this.grassMat.userData.uFadeStart.value = fadeStart;
-    if (this.grassMat.userData.uFadeEnd) this.grassMat.userData.uFadeEnd.value = radiusClamped;
-    if (this.floraMat.userData.uFadeStart) this.floraMat.userData.uFadeStart.value = fadeStart;
-    if (this.floraMat.userData.uFadeEnd) this.floraMat.userData.uFadeEnd.value = radiusClamped;
+    const isMobileBudget = this.mobileMode || scaleClamped <= 0.55;
+    const platformBudget = isMobileBudget ? PERF_BUDGET.mobile : PERF_BUDGET.desktop;
 
-    // Grass visibility radius is up to 65m; center 6 * 28m slices from camAbsZ - 100m to camAbsZ + 68m
-    const centerSlice = Math.floor(camAbsZ / SLICE_LENGTH_M);
-    const isMobileBudget = scaleClamped <= 0.55;
-    const minSlice = isMobileBudget ? centerSlice - 1 : centerSlice - 3;
-    const maxSlice = isMobileBudget ? centerSlice + 1 : centerSlice + 2;
-    const activeSlotCount = isMobileBudget ? 3 : ACTIVE_SLOTS;
+    const fadeEnd = isMobileBudget
+      ? THREE.MathUtils.clamp(radiusM, 20, platformBudget.grassFadeEndM)
+      : THREE.MathUtils.clamp(radiusM, 28, platformBudget.grassFadeEndM);
+    const fadeStart = isMobileBudget
+      ? Math.min(platformBudget.grassFadeStartM, Math.max(12, fadeEnd - 12))
+      : Math.min(platformBudget.grassFadeStartM, Math.max(16, fadeEnd - 16));
+
+    if (this.grassMat.userData.uFadeStart) this.grassMat.userData.uFadeStart.value = fadeStart;
+    if (this.grassMat.userData.uFadeEnd) this.grassMat.userData.uFadeEnd.value = fadeEnd;
+    if (this.floraMat.userData.uFadeStart) this.floraMat.userData.uFadeStart.value = fadeStart;
+    if (this.floraMat.userData.uFadeEnd) this.floraMat.userData.uFadeEnd.value = fadeEnd;
+
+    const minSlice = Math.floor((camAbsZ - fadeEnd) / SLICE_LENGTH_M);
+    const maxSlice = Math.floor((camAbsZ + fadeEnd) / SLICE_LENGTH_M);
+    const activeSlotCount = Math.min(ACTIVE_SLOTS, Math.max(1, maxSlice - minSlice + 1));
     const activeFloraTypes = scaleClamped <= 0.25 ? 1 : isMobileBudget ? 2 : 4;
 
-    // Dispose cached slices > 250m behind camera
-    for (const [idx] of this.sliceCache.entries()) {
-      const distBehind = idx * SLICE_LENGTH_M - camAbsZ;
-      if (distBehind > BEHIND_DISPOSE_M || idx < minSlice - 8) {
-        this.sliceCache.delete(idx);
+    const scaleBucket = Math.round(scaleClamped * 100);
+    const slicesChanged = minSlice !== this.lastMinSlice || maxSlice !== this.lastMaxSlice;
+    if (slicesChanged) {
+      for (const idx of this.sliceCache.keys()) {
+        const distBehind = idx * SLICE_LENGTH_M - camAbsZ;
+        if (distBehind > BEHIND_DISPOSE_M || idx < minSlice - 8) {
+          this.sliceCache.delete(idx);
+        }
       }
     }
 
-    const scaleBucket = Math.round(scaleClamped * 100);
-    const windowKey = `${minSlice}|${maxSlice}|${quality}|${scaleBucket}`;
     if (
-      windowKey === this.lastWindowKey &&
+      !slicesChanged &&
       quality === this.lastQuality &&
-      Math.abs(scaleClamped - this.lastDensityScale) < 0.01
+      scaleBucket === this.lastScaleBucket &&
+      isMobileBudget === this.lastIsMobile
     ) {
       return;
     }
-    this.lastWindowKey = windowKey;
-    this.lastQuality = quality;
-    this.lastDensityScale = scaleClamped;
 
-    const tuftCap = Math.max(250, Math.round(QUALITY_TUFT_CAP[quality] * scaleClamped));
-    const floraCap = Math.max(120, Math.round(QUALITY_FLORA_CAP[quality] * scaleClamped));
+    this.lastMinSlice = minSlice;
+    this.lastMaxSlice = maxSlice;
+    this.lastQuality = quality;
+    this.lastScaleBucket = scaleBucket;
+    this.lastIsMobile = isMobileBudget;
+
+    const effectiveScale = isMobileBudget
+      ? clamp01(scaleClamped / 0.37)
+      : Math.min(scaleClamped, QUALITY_SCALE[quality]);
+    const totalInstanceBudget = Math.min(
+      platformBudget.grassMaxInstances,
+      Math.max(1500, Math.round(platformBudget.grassMaxInstances * effectiveScale))
+    );
+    const floraBudgetTotal = Math.min(
+      MAX_FLORA_PER_TYPE * activeFloraTypes,
+      Math.round(totalInstanceBudget * 0.11)
+    );
+    const tuftBudgetTotal = totalInstanceBudget - floraBudgetTotal;
+    const perSliceTuftCap = Math.min(
+      MAX_TUFTS_PER_SLOT,
+      Math.floor(tuftBudgetTotal / activeSlotCount)
+    );
+    const perTypeFloraCap = Math.min(
+      MAX_FLORA_PER_TYPE,
+      Math.floor(floraBudgetTotal / activeFloraTypes)
+    );
 
     let totalTufts = 0;
-    const floraCountsAgg = [0, 0, 0, 0];
+    this.floraCountsAgg[0] = 0;
+    this.floraCountsAgg[1] = 0;
+    this.floraCountsAgg[2] = 0;
+    this.floraCountsAgg[3] = 0;
 
     for (let slotIdx = 0; slotIdx < ACTIVE_SLOTS; slotIdx++) {
       const slot = this.grassSlots[slotIdx];
@@ -796,7 +868,7 @@ export class GrassSystem {
         slot.mesh.visible = false;
         continue;
       }
-      slot.mesh.visible = true;
+
       const targetSliceIdx = minSlice + slotIdx;
       let slice = this.sliceCache.get(targetSliceIdx);
       if (!slice) {
@@ -804,7 +876,7 @@ export class GrassSystem {
         this.sliceCache.set(targetSliceIdx, slice);
       }
 
-      const count = Math.min(slice.tuftCount, tuftCap);
+      const count = Math.min(slice.tuftCount, perSliceTuftCap);
       slot.sliceIdx = targetSliceIdx;
       slot.mesh.position.set(
         slice.anchorAbsX - worldOffset.x,
@@ -813,36 +885,42 @@ export class GrassSystem {
       );
 
       if (count > 0) {
-        slot.mesh.instanceMatrix.array.set(
-          slice.tuftMatrices.subarray(0, count * 16),
-          0
+        copyFloat32Range(
+          slot.mesh.instanceMatrix.array as Float32Array,
+          0,
+          slice.tuftMatrices,
+          0,
+          count * 16
         );
         slot.mesh.instanceMatrix.needsUpdate = true;
         if (slot.mesh.instanceColor) {
-          slot.mesh.instanceColor.array.set(
-            slice.tuftColors.subarray(0, count * 3),
-            0
+          copyFloat32Range(
+            slot.mesh.instanceColor.array as Float32Array,
+            0,
+            slice.tuftColors,
+            0,
+            count * 3
           );
           slot.mesh.instanceColor.needsUpdate = true;
         }
-        slot.seedArray.set(slice.tuftSeeds.subarray(0, count), 0);
+        copyFloat32Range(slot.seedArray, 0, slice.tuftSeeds, 0, count);
         slot.seedAttr.needsUpdate = true;
       }
 
       slot.mesh.count = count;
-      if (!slot.mesh.boundingSphere) slot.mesh.boundingSphere = new THREE.Sphere();
-      slot.mesh.boundingSphere.center.set(0, 4, SLICE_LENGTH_M * 0.5);
-      slot.mesh.boundingSphere.radius = 95;
+      slot.mesh.visible = count > 0;
+      slot.mesh.boundingSphere!.center.set(0, 4, SLICE_LENGTH_M * 0.5);
+      slot.mesh.boundingSphere!.radius = 95;
       totalTufts += count;
 
       // Aggregate understory flora into the 4 pooled InstancedMeshes
       const offsetLocalX = slice.anchorAbsX - worldOffset.x;
       const offsetLocalZ = slice.minAbsZ - worldOffset.z;
+      const perSliceFloraCap = Math.max(1, Math.floor(perTypeFloraCap / activeSlotCount) + 40);
       for (let f = 0; f < activeFloraTypes; f++) {
-        const fCount = Math.min(slice.floraCounts[f], Math.floor(floraCap / ACTIVE_SLOTS) + 450);
-        const dstBase = floraCountsAgg[f];
-        const maxPool = MAX_FLORA_PER_TYPE;
-        const addCount = Math.min(fCount, maxPool - dstBase, floraCap - dstBase);
+        const fCount = Math.min(slice.floraCounts[f], perSliceFloraCap);
+        const dstBase = this.floraCountsAgg[f];
+        const addCount = Math.min(fCount, perTypeFloraCap - dstBase);
         if (addCount <= 0) continue;
 
         const dstMatArr = this.floraMeshes[f].instanceMatrix.array as Float32Array;
@@ -856,20 +934,23 @@ export class GrassSystem {
         }
 
         if (this.floraMeshes[f].instanceColor) {
-          (this.floraMeshes[f].instanceColor!.array as Float32Array).set(
-            slice.floraColors[f].subarray(0, addCount * 3),
-            dstBase * 3
+          copyFloat32Range(
+            this.floraMeshes[f].instanceColor!.array as Float32Array,
+            dstBase * 3,
+            slice.floraColors[f],
+            0,
+            addCount * 3
           );
         }
-        this.floraSeedArrays[f].set(slice.floraSeeds[f].subarray(0, addCount), dstBase);
-        floraCountsAgg[f] += addCount;
+        copyFloat32Range(this.floraSeedArrays[f], dstBase, slice.floraSeeds[f], 0, addCount);
+        this.floraCountsAgg[f] += addCount;
       }
     }
 
     let totalFlora = 0;
     for (let f = 0; f < 4; f++) {
       const im = this.floraMeshes[f];
-      im.count = f < activeFloraTypes ? floraCountsAgg[f] : 0;
+      im.count = f < activeFloraTypes ? this.floraCountsAgg[f] : 0;
       im.visible = im.count > 0;
       if (im.count > 0) {
         im.instanceMatrix.needsUpdate = true;
@@ -958,39 +1039,47 @@ export class GrassSystem {
 
     let tuftCount = 0;
 
-    // Stratified jittered placement along road corridor (0.5m..55m off asphalt)
-    const zBands = 56;
-    const latSamplesPerRow = 360; // 56 * 360 = 20,160 candidates max per 28m slice
-    const bandStepZ = SLICE_LENGTH_M / zBands;
-
-    for (let zb = 0; zb < zBands; zb++) {
+    // Precompute 56 Z-band road & biome samples so outer lateral pass yields stripe-free density truncation
+    const bandStepZ = SLICE_LENGTH_M / Z_BANDS;
+    for (let zb = 0; zb < Z_BANDS; zb++) {
       const baseZ = minAbsZ + (zb + 0.5) * bandStepZ;
+      this.zBandBaseZ[zb] = baseZ;
       const sp = getRoadSampleAtZ(baseZ, tmpRoadSample);
-      if (sp.isTunnel) continue;
+      this.zBandIsTunnel[zb] = sp.isTunnel ? 1 : 0;
+      this.zBandRoadX[zb] = sp.pos.x;
+      this.zBandRightX[zb] = sp.right.x;
+      this.zBandHalfDrivable[zb] = sp.halfAsphaltWidth + sp.shoulderWidth;
 
       const w = getBiomeBlend(baseZ, tmpBiome);
-      const halfDrivable = sp.halfAsphaltWidth + sp.shoulderWidth;
-
-      // Biome grass abundance multiplier
-      const biomeGrassDensity =
+      this.zBandMetroW[zb] = w.metropolis;
+      this.zBandAlpineW[zb] = w.alpine;
+      this.zBandDesertW[zb] = w.desert;
+      this.zBandCoastalW[zb] = w.coastal;
+      this.zBandBiomeDensity[zb] =
         w.coastal * 0.92 + w.alpine * 1.0 + w.metropolis * 0.42 + w.desert * 0.16;
+    }
 
-      for (let ls = 0; ls < latSamplesPerRow; ls++) {
+    // Stratified jittered placement along road corridor (0.5m..55m off asphalt)
+    for (let ls = 0; ls < LAT_SAMPLES_PER_ROW; ls++) {
+      if (tuftCount >= MAX_TUFTS_PER_SLOT) break;
+      const side = (ls & 1) === 0 ? -1 : 1;
+
+      for (let zb = 0; zb < Z_BANDS; zb++) {
         if (tuftCount >= MAX_TUFTS_PER_SLOT) break;
+        if (this.zBandIsTunnel[zb]) continue;
 
         const r1 = hash2f(sliceIdx * 733 + zb, ls, 101);
         const r2 = hash2f(sliceIdx * 733 + zb, ls, 203);
         const r3 = hash2f(sliceIdx * 733 + zb, ls, 307);
         const r4 = hash2f(sliceIdx * 733 + zb, ls, 409);
 
-        const side = (ls & 1) === 0 ? -1 : 1;
-        // Power-biased toward 0.5m..22m roadside verge & ditch while reaching 55m
+        const wMetro = this.zBandMetroW[zb];
         const dOut = 0.5 + Math.pow(r1, 1.48) * 54.5;
-        if (w.metropolis > 0.65 && dOut > 16.0) continue;
+        if (wMetro > 0.65 && dOut > 16.0) continue;
 
-        const lat = side * (halfDrivable + dOut);
-        const absZ = baseZ + (r2 - 0.5) * bandStepZ;
-        const absX = sp.pos.x + sp.right.x * lat;
+        const lat = side * (this.zBandHalfDrivable[zb] + dOut);
+        const absZ = this.zBandBaseZ[zb] + (r2 - 0.5) * bandStepZ;
+        const absX = this.zBandRoadX[zb] + this.zBandRightX[zb] * lat;
 
         // Fast grid lookup & exact triangle height interpolation matching TerrainChunkSystem
         const gxF = (absX - gridMinX) / gridStep;
@@ -1023,10 +1112,11 @@ export class GrassSystem {
           (gMoist[i00] * (1 - fx) + gMoist[i10] * fx) * (1 - fz) +
           (gMoist[i01] * (1 - fx) + gMoist[i11] * fx) * fz;
 
-        // Multi-octave cluster probability + moisture density modulation (zero grid uniformity)
         const cNoise = clusterFbm(absX, absZ);
         const ditchBoost = outDist < 6.0 ? 0.25 : 0.0;
-        const prob = clamp01((cNoise * 0.85 + moisture * 0.45 + ditchBoost - slope * 0.65) * biomeGrassDensity);
+        const prob = clamp01(
+          (cNoise * 0.85 + moisture * 0.45 + ditchBoost - slope * 0.65) * this.zBandBiomeDensity[zb]
+        );
         if (r3 > prob) continue;
 
         // Exact triangle plane interpolation matching TerrainChunkSystem diagonal (i10-i01)
@@ -1037,7 +1127,10 @@ export class GrassSystem {
 
         if (y < COASTAL_OCEAN_Y + 0.4) continue;
 
-        // Ecological color & scale per biome + moisture
+        const wAlpine = this.zBandAlpineW[zb];
+        const wDesert = this.zBandDesertW[zb];
+        const wCoastal = this.zBandCoastalW[zb];
+
         const heightScale = (0.72 + r4 * 0.78) * (0.78 + moisture * 0.42) * (1.0 - slope * 0.35);
         const widthScale = 0.82 + r2 * 0.56;
 
@@ -1050,9 +1143,9 @@ export class GrassSystem {
 
         this.tmpColor.copy(this.colLushMeadow).lerp(this.colOliveGrass, clamp01(cNoise * 1.25));
         this.tmpColor.lerp(this.colDryStraw, clamp01((1.0 - moisture) * 0.72));
-        if (w.alpine > 0.2) this.tmpColor.lerp(this.colAlpineSedge, w.alpine * 0.48);
-        if (w.metropolis > 0.2) this.tmpColor.lerp(this.colMetroTurf, w.metropolis * 0.55);
-        if (w.desert > 0.2) this.tmpColor.lerp(this.colDesertScrub, w.desert * 0.78);
+        if (wAlpine > 0.2) this.tmpColor.lerp(this.colAlpineSedge, wAlpine * 0.48);
+        if (wMetro > 0.2) this.tmpColor.lerp(this.colMetroTurf, wMetro * 0.55);
+        if (wDesert > 0.2) this.tmpColor.lerp(this.colDesertScrub, wDesert * 0.78);
         const shadeVar = 0.84 + r4 * 0.32;
         tuftColors[tuftCount * 3] = this.tmpColor.r * shadeVar;
         tuftColors[tuftCount * 3 + 1] = this.tmpColor.g * shadeVar;
@@ -1064,13 +1157,13 @@ export class GrassSystem {
         const floraRoll = hash2f(sliceIdx * 991 + zb, ls, 577);
         if (floraRoll < 0.095) {
           let fType = -1;
-          if (w.desert > 0.35 || (w.coastal > 0.3 && moisture < 0.38)) {
+          if (wDesert > 0.35 || (wCoastal > 0.3 && moisture < 0.38)) {
             if (floraCounts[3] < floraPerSliceCap) fType = 3; // Desert sagebrush
-          } else if (w.coastal > 0.4 && (y < -4.0 || outDist > 14.0) && floraRoll < 0.055) {
+          } else if (wCoastal > 0.4 && (y < -4.0 || outDist > 14.0) && floraRoll < 0.055) {
             if (floraCounts[2] < floraPerSliceCap) fType = 2; // Coastal beach grass
-          } else if ((w.alpine > 0.35 || w.coastal > 0.35) && moisture > 0.54 && outDist > 3.5) {
+          } else if ((wAlpine > 0.35 || wCoastal > 0.35) && moisture > 0.54 && outDist > 3.5) {
             if (floraCounts[1] < floraPerSliceCap) fType = 1; // Valley fern
-          } else if (w.desert < 0.6 && floraCounts[0] < floraPerSliceCap) {
+          } else if (wDesert < 0.6 && floraCounts[0] < floraPerSliceCap) {
             fType = 0; // Wildflowers along meadows & roadside ditches
           }
 
@@ -1083,7 +1176,7 @@ export class GrassSystem {
 
             if (fType === 0) {
               this.tmpAltColor
-                .copy(w.alpine > 0.4 ? this.colFlowerLupine : this.colFlowerPoppy)
+                .copy(wAlpine > 0.4 ? this.colFlowerLupine : this.colFlowerPoppy)
                 .lerp(this.colFlowerDaisy, r2 > 0.65 ? 0.85 : 0.12);
             } else if (fType === 1) {
               this.tmpAltColor.copy(this.colFern).multiplyScalar(0.85 + r2 * 0.35);
@@ -1139,13 +1232,17 @@ export class GrassSystem {
 
   public reset(): void {
     this.sliceCache.clear();
-    this.lastWindowKey = '';
+    this.lastMinSlice = Number.NaN;
+    this.lastMaxSlice = Number.NaN;
+    this.lastScaleBucket = -1;
     for (let i = 0; i < this.grassSlots.length; i++) {
       this.grassSlots[i].sliceIdx = null;
       this.grassSlots[i].mesh.count = 0;
+      this.grassSlots[i].mesh.visible = false;
     }
     for (let f = 0; f < this.floraMeshes.length; f++) {
       this.floraMeshes[f].count = 0;
+      this.floraMeshes[f].visible = false;
     }
     this.activeTuftsTotal = 0;
     this.activeFloraTotal = 0;

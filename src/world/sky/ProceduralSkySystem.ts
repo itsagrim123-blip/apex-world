@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LOOK_SPEC, normalizeMaterialTextureSpaces } from '../../core/PerfAndLookSpec';
 import { tuneCarShadowLight } from '../../engine/car/CarMeshFixer';
 import type { TimeOfDayPreset } from '../../types/sim';
 import { WorldEnvironmentState } from '../WorldEnvironmentState';
@@ -43,21 +44,21 @@ interface SkyPresetSpec {
 
 const SKY_PRESETS: Record<TimeOfDayPreset, SkyPresetSpec> = {
   golden_hour: {
-    elevationDeg: 11.0,
+    elevationDeg: LOOK_SPEC.goldenHour.sunElevationDeg,
     azimuthDeg: 146,
-    sunColor: '#FFB86C',
-    sunIntensity: 2.75,
-    skyZenithColor: '#1E3A5F',
-    skyHorizonColor: '#F4A261',
-    fogColor: '#DFA67C',
-    fogDensity: 0.00122,
-    nightFactor: 0.08,
-    hemiSky: '#8BB4E8',
-    hemiGround: '#29303E',
-    hemiIntensity: 0.66,
-    exposureTarget: 0.54,
+    sunColor: LOOK_SPEC.goldenHour.sunColorHex,
+    sunIntensity: LOOK_SPEC.goldenHour.sunIntensity,
+    skyZenithColor: LOOK_SPEC.goldenHour.skyZenithHex,
+    skyHorizonColor: LOOK_SPEC.goldenHour.skyHorizonHex,
+    fogColor: LOOK_SPEC.goldenHour.fogColorHex,
+    fogDensity: LOOK_SPEC.goldenHour.fogDensity,
+    nightFactor: 0.05,
+    hemiSky: LOOK_SPEC.goldenHour.hemiSkyHex,
+    hemiGround: LOOK_SPEC.goldenHour.hemiGroundHex,
+    hemiIntensity: LOOK_SPEC.goldenHour.hemiIntensity,
+    exposureTarget: LOOK_SPEC.postProcessing.toneMappingExposure,
     cloudCoverage: 0.44,
-    mieStrength: 1.05,
+    mieStrength: 0.86,
     starOpacity: 0.0,
   },
   high_noon: {
@@ -168,18 +169,18 @@ const tmpDesertGround = new THREE.Color('#9E472A');
 function createEmptyAtmosphereState(): AtmosphereState {
   return {
     preset: 'golden_hour',
-    sunDir: new THREE.Vector3(0.4, 0.2, -0.88).normalize(),
-    sunColor: new THREE.Color('#FFB86C'),
-    sunIntensity: 2.75,
-    skyZenithColor: new THREE.Color('#1E3A5F'),
-    skyHorizonColor: new THREE.Color('#F4A261'),
-    fogColor: new THREE.Color('#DFA67C'),
-    fogDensity: 0.00122,
-    nightFactor: 0.08,
-    hemiSky: new THREE.Color('#8BB4E8'),
-    hemiGround: new THREE.Color('#29303E'),
-    hemiIntensity: 0.66,
-    exposureTarget: 0.54,
+    sunDir: new THREE.Vector3(0.4, 0.24, -0.88).normalize(),
+    sunColor: new THREE.Color(LOOK_SPEC.goldenHour.sunColorHex),
+    sunIntensity: LOOK_SPEC.goldenHour.sunIntensity,
+    skyZenithColor: new THREE.Color(LOOK_SPEC.goldenHour.skyZenithHex),
+    skyHorizonColor: new THREE.Color(LOOK_SPEC.goldenHour.skyHorizonHex),
+    fogColor: new THREE.Color(LOOK_SPEC.goldenHour.fogColorHex),
+    fogDensity: LOOK_SPEC.goldenHour.fogDensity,
+    nightFactor: 0.05,
+    hemiSky: new THREE.Color(LOOK_SPEC.goldenHour.hemiSkyHex),
+    hemiGround: new THREE.Color(LOOK_SPEC.goldenHour.hemiGroundHex),
+    hemiIntensity: LOOK_SPEC.goldenHour.hemiIntensity,
+    exposureTarget: LOOK_SPEC.postProcessing.toneMappingExposure,
     cloudCoverage: 0.44,
     starOpacity: 0.0,
   };
@@ -233,7 +234,7 @@ export function computeAtmosphereState(
   }
 
   out.skyHorizonColor.lerp(tmpBiomeHorizonTint, 0.65);
-  out.fogColor.lerp(out.skyHorizonColor, 0.32);
+  out.fogColor.lerp(out.skyHorizonColor, 0.14);
 
   // Rain attenuation & storm overcast shift
   if (rain > 0.001) {
@@ -282,6 +283,7 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uMoonCoronaColor;
   uniform vec3 uCloudShadowDay;
   uniform vec3 uCloudShadowDusk;
+  uniform vec3 uCloudSilverColor;
   uniform float uCloudCoverage;
   uniform float uMieStrength;
   uniform float uRainFactor;
@@ -521,15 +523,15 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
         // Henyey-Greenstein silver/gold lining on sun-facing thin edges
         float hgCloud = henyeyGreenstein(cosTheta, 0.74);
         float thinEdge = (1.0 - cumDensity * 0.65) * smoothstep(0.05, 0.5, cumDensity);
-        vec3 silverGoldLining = uSunColor * hgCloud * (0.45 + 1.45 * thinEdge) * (1.0 - uNightFactor * 0.78);
+        vec3 silverGoldLining = mix(uCloudSilverColor, uSunColor, 0.35) * hgCloud * (0.45 + 1.45 * thinEdge) * (1.0 - uNightFactor * 0.78);
 
-        // Under-cloud shadow tones (#4A5568 day/slate, #2D1B36 dusk/sunset)
+        // Under-cloud shadow tones (#6E88AC day/slate, #2D1B36 dusk/sunset)
         float duskMix = smoothstep(0.15, 0.65, uNightFactor) * (1.0 - smoothstep(0.65, 1.0, uNightFactor));
         vec3 shadowTone = mix(uCloudShadowDay, uCloudShadowDusk, duskMix);
         shadowTone = mix(shadowTone, uSkyZenithColor * 0.55, smoothstep(0.65, 1.0, uNightFactor));
         shadowTone *= mix(1.0, 0.42, uNightFactor);
 
-        vec3 litTone = mix(uSkyHorizonColor * 0.85, uSunColor * 1.15, 0.58) * (1.0 - uNightFactor * 0.82);
+        vec3 litTone = mix(uSkyHorizonColor * 0.85, uCloudSilverColor * 1.06, 0.58) * (1.0 - uNightFactor * 0.82);
         litTone += uMoonCoronaColor * (0.28 * nightThreshold);
 
         vec3 cumColor = mix(shadowTone, litTone, clamp(lightTrans * 0.7 + topBias * 0.35, 0.0, 1.0));
@@ -564,7 +566,10 @@ export class ProceduralSkySystem {
   public readonly skyMesh: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>;
   public readonly sunLight: THREE.DirectionalLight;
   public readonly hemiLight: THREE.HemisphereLight;
-  public readonly fog = new THREE.FogExp2('#DFA67C', 0.00122);
+  public readonly fog = new THREE.FogExp2(
+    LOOK_SPEC.goldenHour.fogColorHex,
+    LOOK_SPEC.goldenHour.fogDensity
+  );
 
   private readonly skyGeo: THREE.SphereGeometry;
   private readonly skyMat: THREE.ShaderMaterial;
@@ -582,7 +587,7 @@ export class ProceduralSkySystem {
 
   private probeCooldown = 0;
   private lastProbeKey = '';
-  private shadowFrustumHalf = 44;
+  private shadowFrustumHalf: number = LOOK_SPEC.shadows.frustumHalfM;
   private useExternalEnvProbe = false;
 
   private readonly tmpSnapTarget = new THREE.Vector3();
@@ -614,10 +619,11 @@ export class ProceduralSkySystem {
         uNightFactor: WorldEnvironmentState.uniforms.uNightFactor,
         uMoonDirection: { value: new THREE.Vector3(-0.32, 0.38, -0.87).normalize() },
         uMoonCoronaColor: { value: new THREE.Color('#B8D4F5') },
-        uCloudShadowDay: { value: new THREE.Color('#4A5568') },
+        uCloudShadowDay: { value: new THREE.Color(LOOK_SPEC.goldenHour.cloudUnderColorHex) },
         uCloudShadowDusk: { value: new THREE.Color('#2D1B36') },
+        uCloudSilverColor: { value: new THREE.Color(LOOK_SPEC.goldenHour.cloudSilverColorHex) },
         uCloudCoverage: { value: 0.44 },
-        uMieStrength: { value: 1.05 },
+        uMieStrength: { value: 0.86 },
         uRainFactor: { value: 0.0 },
         uStarOpacity: { value: 0.0 },
         uDisableFlatClouds: { value: 1.0 },
@@ -632,23 +638,33 @@ export class ProceduralSkySystem {
     this.container.add(this.skyMesh);
 
     // 2. Directional sun/moon key light + Hemisphere sky/ground bounce
-    this.sunLight = new THREE.DirectionalLight('#FFB86C', 2.75);
+    this.sunLight = new THREE.DirectionalLight(
+      LOOK_SPEC.goldenHour.sunColorHex,
+      LOOK_SPEC.goldenHour.sunIntensity
+    );
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.camera.near = 20;
-    this.sunLight.shadow.camera.far = 210;
+    this.sunLight.shadow.mapSize.set(
+      LOOK_SPEC.shadows.mapSizeDesktop,
+      LOOK_SPEC.shadows.mapSizeDesktop
+    );
+    this.sunLight.shadow.camera.near = LOOK_SPEC.shadows.near;
+    this.sunLight.shadow.camera.far = LOOK_SPEC.shadows.far;
     this.sunLight.shadow.camera.left = -this.shadowFrustumHalf;
     this.sunLight.shadow.camera.right = this.shadowFrustumHalf;
     this.sunLight.shadow.camera.top = this.shadowFrustumHalf;
     this.sunLight.shadow.camera.bottom = -this.shadowFrustumHalf;
-    this.sunLight.shadow.bias = -0.0004;
-    this.sunLight.shadow.normalBias = 0.025;
     this.sunLight.shadow.radius = 2.0;
     tuneCarShadowLight(this.sunLight);
+    this.sunLight.shadow.bias = LOOK_SPEC.shadows.bias;
+    this.sunLight.shadow.normalBias = LOOK_SPEC.shadows.normalBias;
     this.container.add(this.sunLight);
     this.container.add(this.sunLight.target);
 
-    this.hemiLight = new THREE.HemisphereLight('#8BB4E8', '#29303E', 0.66);
+    this.hemiLight = new THREE.HemisphereLight(
+      LOOK_SPEC.goldenHour.hemiSkyHex,
+      LOOK_SPEC.goldenHour.hemiGroundHex,
+      LOOK_SPEC.goldenHour.hemiIntensity
+    );
     this.container.add(this.hemiLight);
 
     // 3. Lightweight Isolated PMREM IBL Scene (reusing live sky shader at 1,000m radius)
@@ -673,6 +689,7 @@ export class ProceduralSkySystem {
         uMoonCoronaColor: this.skyMat.uniforms.uMoonCoronaColor,
         uCloudShadowDay: this.skyMat.uniforms.uCloudShadowDay,
         uCloudShadowDusk: this.skyMat.uniforms.uCloudShadowDusk,
+        uCloudSilverColor: this.skyMat.uniforms.uCloudSilverColor,
         uCloudCoverage: this.skyMat.uniforms.uCloudCoverage,
         uMieStrength: this.skyMat.uniforms.uMieStrength,
         uRainFactor: this.skyMat.uniforms.uRainFactor,
@@ -687,7 +704,10 @@ export class ProceduralSkySystem {
 
     this.iblGroundGeo = new THREE.CircleGeometry(960, 24);
     this.iblGroundGeo.rotateX(-Math.PI / 2);
-    this.iblGroundMat = new THREE.MeshBasicMaterial({ color: '#29303E' });
+    this.iblGroundMat = new THREE.MeshBasicMaterial({ color: LOOK_SPEC.goldenHour.hemiGroundHex });
+    normalizeMaterialTextureSpaces(this.skyMat);
+    normalizeMaterialTextureSpaces(this.iblMat);
+    normalizeMaterialTextureSpaces(this.iblGroundMat);
     this.iblGround = new THREE.Mesh(this.iblGroundGeo, this.iblGroundMat);
     this.iblGround.position.y = -4;
     this.iblScene.add(this.iblGround);
@@ -711,13 +731,22 @@ export class ProceduralSkySystem {
   }
 
   public setShadowQuality(mapSize: number, frustumHalf: number): void {
+    const clampedMapSize = THREE.MathUtils.clamp(
+      mapSize,
+      LOOK_SPEC.shadows.mapSizeMobile,
+      LOOK_SPEC.shadows.mapSizeDesktop
+    );
     this.shadowFrustumHalf = frustumHalf;
-    if (this.sunLight.shadow.mapSize.x !== mapSize) {
-      this.sunLight.shadow.mapSize.set(mapSize, mapSize);
+    if (this.sunLight.shadow.mapSize.x !== clampedMapSize) {
+      this.sunLight.shadow.mapSize.set(clampedMapSize, clampedMapSize);
       this.sunLight.shadow.map?.dispose();
       this.sunLight.shadow.map = null;
     }
+    this.sunLight.shadow.bias = LOOK_SPEC.shadows.bias;
+    this.sunLight.shadow.normalBias = LOOK_SPEC.shadows.normalBias;
     const cam = this.sunLight.shadow.camera;
+    cam.near = LOOK_SPEC.shadows.near;
+    cam.far = LOOK_SPEC.shadows.far;
     cam.left = -frustumHalf;
     cam.right = frustumHalf;
     cam.top = frustumHalf;

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LOOK_SPEC } from '../../core/PerfAndLookSpec';
 
 export interface RoadTextureBundle {
   asphaltAlbedo: THREE.CanvasTexture;
@@ -197,6 +198,21 @@ export function createRoadTextureBundle(maxAnisotropy = 8): RoadTextureBundle {
     }
   }
 
+  // Base & tire-track sRGB bytes calibrated directly from LOOK_SPEC.roadSurface
+  const tmpColor = new THREE.Color();
+  const baseSrgb = new THREE.Color();
+  const trackSrgb = new THREE.Color();
+  tmpColor.set(LOOK_SPEC.roadSurface.asphaltBaseHex).getRGB(baseSrgb, THREE.SRGBColorSpace);
+  tmpColor.set(LOOK_SPEC.roadSurface.asphaltTrackHex).getRGB(trackSrgb, THREE.SRGBColorSpace);
+  const baseR = baseSrgb.r * 255;
+  const baseG = baseSrgb.g * 255;
+  const baseB = baseSrgb.b * 255;
+  const trackR = trackSrgb.r * 255;
+  const trackG = trackSrgb.g * 255;
+  const trackB = trackSrgb.b * 255;
+  const dryRough = LOOK_SPEC.roadSurface.asphaltDryRoughness;
+  const trackRough = LOOK_SPEC.roadSurface.asphaltTireTrackRoughness;
+
   for (let y = 0; y < S; y++) {
     const v = y / S; // 0..1 across 24m longitudinal tile
     const vRad = v * Math.PI * 2;
@@ -243,17 +259,16 @@ export function createRoadTextureBundle(maxAnisotropy = 8): RoadTextureBundle {
         tar * 0.24;
       height[idx] = aggH;
 
-      // Base bitumen color (#20242b .. #343942 with warm mineral aggregate flecks)
-      const baseShade =
-        37 +
-        gritMed * 16 +
-        macroPatch * 8 +
-        stoneSparkle * 16 -
-        tireWear * 11 -
-        rumbleDepth * 14;
-      let r = baseShade + stoneSparkle * 4;
-      let g = baseShade + 1 + stoneSparkle * 2;
-      let b = baseShade + 3;
+      // Base bitumen color (#22252A) with neutral mineral aggregate flecks (zero brown/tan wash)
+      // transitioning smoothly into polished #191C21 worn tire wheel tracks
+      const aggregateDelta =
+        (gritMed - 0.5) * 9.0 +
+        (macroPatch - 0.5) * 5.0 +
+        stoneSparkle * 10.0 -
+        rumbleDepth * 10.0;
+      let r = THREE.MathUtils.lerp(baseR + aggregateDelta, trackR + aggregateDelta * 0.45, tireWear);
+      let g = THREE.MathUtils.lerp(baseG + aggregateDelta, trackG + aggregateDelta * 0.45, tireWear);
+      let b = THREE.MathUtils.lerp(baseB + aggregateDelta + 0.5, trackB + aggregateDelta * 0.45, tireWear);
 
       // Glossy dark tar crack-sealing veins
       if (tar > 0.05) {
@@ -263,7 +278,7 @@ export function createRoadTextureBundle(maxAnisotropy = 8): RoadTextureBundle {
         b = THREE.MathUtils.lerp(b, 18, tarBlend);
       }
 
-      // Chipped weathered painted lines
+      // Crisp highway lane markings with subtle edge micro-wear
       const chipNoise = periodicNoise2D(u, v, 96, 192);
       const fineChip = gritFine * 0.4 + chipNoise * 0.6;
 
@@ -287,22 +302,24 @@ export function createRoadTextureBundle(maxAnisotropy = 8): RoadTextureBundle {
 
       let paintMask = 0;
       if (onYellow) {
-        const wearMask = THREE.MathUtils.smoothstep(fineChip - yellowEdge * 0.35, 0.14, 0.34);
+        const edgeAlpha = 1.0 - THREE.MathUtils.smoothstep(yellowEdge, 0.78, 1.0);
+        const wearMask = edgeAlpha * (0.84 + 0.16 * THREE.MathUtils.smoothstep(fineChip, 0.18, 0.48));
         if (wearMask > 0.05) {
-          const lum = 0.84 + gritFine * 0.16;
-          r = THREE.MathUtils.lerp(r, 224 * lum, wearMask);
-          g = THREE.MathUtils.lerp(g, 166 * lum, wearMask);
-          b = THREE.MathUtils.lerp(b, 38 * lum, wearMask);
+          const lum = 0.9 + gritFine * 0.1;
+          r = THREE.MathUtils.lerp(r, 232 * lum, wearMask);
+          g = THREE.MathUtils.lerp(g, 174 * lum, wearMask);
+          b = THREE.MathUtils.lerp(b, 36 * lum, wearMask);
           paintMask = wearMask;
         }
       } else if (onFog || onDash) {
         const edgeRatio = onFog ? fogEdge : dashEdge;
-        const wearMask = THREE.MathUtils.smoothstep(fineChip - edgeRatio * 0.35, 0.14, 0.34);
+        const edgeAlpha = 1.0 - THREE.MathUtils.smoothstep(edgeRatio, 0.78, 1.0);
+        const wearMask = edgeAlpha * (0.85 + 0.15 * THREE.MathUtils.smoothstep(fineChip, 0.18, 0.48));
         if (wearMask > 0.05) {
-          const lum = 0.85 + gritFine * 0.15;
-          r = THREE.MathUtils.lerp(r, 226 * lum, wearMask);
-          g = THREE.MathUtils.lerp(g, 228 * lum, wearMask);
-          b = THREE.MathUtils.lerp(b, 222 * lum, wearMask);
+          const lum = 0.9 + gritFine * 0.1;
+          r = THREE.MathUtils.lerp(r, 235 * lum, wearMask);
+          g = THREE.MathUtils.lerp(g, 237 * lum, wearMask);
+          b = THREE.MathUtils.lerp(b, 234 * lum, wearMask);
           paintMask = wearMask;
         }
       }
@@ -312,13 +329,17 @@ export function createRoadTextureBundle(maxAnisotropy = 8): RoadTextureBundle {
       albImg.data[p + 2] = THREE.MathUtils.clamp(Math.round(b), 0, 255);
       albImg.data[p + 3] = 255;
 
-      // Roughness map: un-worn aggregate ~0.86, tire wear ~0.55, tar seams ~0.34, paint ~0.48
-      let rough = 0.87 - tireWear * 0.29 - gritMed * 0.08 + rumbleDepth * 0.08;
+      // Roughness map: dry aggregate 0.76, glossy tire-wear tracks 0.52, tar seams 0.30, paint 0.42
+      let rough = THREE.MathUtils.lerp(
+        dryRough + (0.5 - gritMed) * 0.07 + rumbleDepth * 0.05,
+        trackRough + (0.5 - gritMed) * 0.04,
+        tireWear
+      );
       if (tar > 0.05) {
-        rough = THREE.MathUtils.lerp(rough, 0.34, THREE.MathUtils.clamp(tar, 0, 1));
+        rough = THREE.MathUtils.lerp(rough, 0.3, THREE.MathUtils.clamp(tar, 0, 1));
       }
       if (paintMask > 0.05) {
-        rough = THREE.MathUtils.lerp(rough, 0.48 + gritFine * 0.1, paintMask);
+        rough = THREE.MathUtils.lerp(rough, 0.42 + gritFine * 0.08, paintMask);
       }
       const rByte = THREE.MathUtils.clamp(Math.round(rough * 255), 0, 255);
       roughImg.data[p] = rByte;

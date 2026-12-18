@@ -11,6 +11,8 @@ export interface VehicleLightsState {
   hazard: boolean;
   inTunnel: boolean;
   distSq: number;
+  /** Optional LOD tier: 'near' (<=75m), 'mid' (75m..fullDetailRadius), or 'proxy' (>fullDetailRadius). */
+  lodTier?: 'near' | 'mid' | 'proxy';
   /** Optional road-grounded transform for asphalt pools so chassis pitch/roll never dips light pools into asphalt. */
   roadTransform?: THREE.Matrix4;
 }
@@ -32,7 +34,7 @@ function createProjectorCoreGeometry(): THREE.BufferGeometry {
     new THREE.Vector2(0.18, 0.46),
     new THREE.Vector2(0.0, 0.5),
   ];
-  const geo = new THREE.LatheGeometry(profile, 16);
+  const geo = new THREE.LatheGeometry(profile, 12);
   // Revolve axis +Y -> -Z so the convex lens faces forward (-Z)
   geo.rotateX(-Math.PI / 2);
   geo.computeVertexNormals();
@@ -66,7 +68,7 @@ function createChamferedLightBladeGeometry(): THREE.BufferGeometry {
     bevelEnabled: true,
     bevelThickness: 0.08,
     bevelSize: 0.08,
-    bevelSegments: 2,
+    bevelSegments: 1,
     curveSegments: 1,
   });
   geo.center();
@@ -126,7 +128,6 @@ export class TrafficLightsFX {
     this.mobileSimplify = simplify;
     if (simplify) {
       this.projectorInst.visible = false;
-      this.turnSignalInst.visible = false;
       this.markerInst.visible = false;
       this.headlightPoolInst.visible = false;
       this.taillightPoolInst.visible = false;
@@ -229,91 +230,100 @@ export class TrafficLightsFX {
   ): void {
     const lightsActive = state.lightsOn || this.nightFactor > 0.25 || state.inTunnel || this.wetness > 0.22;
     const warmHalogen = isWarmHalogenClass(spec);
+    const lodTier = state.lodTier ?? 'near';
+    const isNear = lodTier === 'near' && !this.mobileSimplify;
+    const isProxy = lodTier === 'proxy';
 
-    // 1. Sculpted circular/oval multi-element headlight projector cores
-    const projBoost = state.flash ? 4.6 : lightsActive ? 2.85 : 0.62;
-    if (warmHalogen) {
-      if (state.flash) {
-        this.tmpColor.setRGB(projBoost * 1.0, projBoost * 0.94, projBoost * 0.8);
+    // 1. Sculpted circular/oval multi-element headlight projector cores (near full-detail only)
+    if (isNear) {
+      const projBoost = state.flash ? 4.6 : lightsActive ? 2.85 : 0.62;
+      if (warmHalogen) {
+        if (state.flash) {
+          this.tmpColor.setRGB(projBoost * 1.0, projBoost * 0.94, projBoost * 0.8);
+        } else {
+          this.tmpColor.setRGB(projBoost * 1.0, projBoost * 0.89, projBoost * 0.66);
+        }
       } else {
-        this.tmpColor.setRGB(projBoost * 1.0, projBoost * 0.89, projBoost * 0.66);
+        this.tmpColor.setRGB(projBoost * 0.94, projBoost * 0.98, projBoost * 1.08);
       }
-    } else {
-      this.tmpColor.setRGB(projBoost * 0.94, projBoost * 0.98, projBoost * 1.08);
+
+      const projectors = spec.headlightProjectors;
+      for (let i = 0; i < projectors.length && this.projectorCount < this.maxProjectors; i++) {
+        const p = projectors[i];
+        const depth = Math.max(0.035, Math.min(p.w, p.h) * 0.42);
+        this.tmpPos.set(p.x, p.y, p.z);
+        this.tmpEuler.set(0, p.ry ?? 0, 0, 'YXZ');
+        this.tmpQuat.setFromEuler(this.tmpEuler);
+        this.tmpScale.set(p.w, p.h, depth);
+        this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale).premultiply(vehicleTransform);
+        this.projectorInst.setMatrixAt(this.projectorCount, this.tmpMat);
+        this.projectorInst.setColorAt(this.projectorCount, this.tmpColor);
+        this.projectorCount++;
+      }
     }
 
-    const projectors = spec.headlightProjectors;
-    for (let i = 0; i < projectors.length && this.projectorCount < this.maxProjectors; i++) {
-      const p = projectors[i];
-      const depth = Math.max(0.035, Math.min(p.w, p.h) * 0.42);
-      this.tmpPos.set(p.x, p.y, p.z);
-      this.tmpEuler.set(0, p.ry ?? 0, 0, 'YXZ');
-      this.tmpQuat.setFromEuler(this.tmpEuler);
-      this.tmpScale.set(p.w, p.h, depth);
-      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale).premultiply(vehicleTransform);
-      this.projectorInst.setMatrixAt(this.projectorCount, this.tmpMat);
-      this.projectorInst.setColorAt(this.projectorCount, this.tmpColor);
-      this.projectorCount++;
-    }
+    // 2. Sharp daytime running light (DRL) strips (skipped on proxy in daytime to save tris)
+    if (!isProxy || lightsActive || state.flash) {
+      const drlBoost = state.flash ? 3.8 : lightsActive ? 2.35 : 1.45;
+      if (warmHalogen) {
+        this.tmpColor.setRGB(drlBoost * 1.0, drlBoost * 0.9, drlBoost * 0.68);
+      } else {
+        this.tmpColor.setRGB(drlBoost * 0.95, drlBoost * 0.99, drlBoost * 1.06);
+      }
 
-    // 2. Sharp daytime running light (DRL) strips
-    const drlBoost = state.flash ? 3.8 : lightsActive ? 2.35 : 1.45;
-    if (warmHalogen) {
-      this.tmpColor.setRGB(drlBoost * 1.0, drlBoost * 0.9, drlBoost * 0.68);
-    } else {
-      this.tmpColor.setRGB(drlBoost * 0.95, drlBoost * 0.99, drlBoost * 1.06);
-    }
-
-    const drls = spec.drlStrips;
-    for (let i = 0; i < drls.length && this.drlCount < this.maxDrls; i++) {
-      const drl = drls[i];
-      this.tmpPos.set(drl.x, drl.y, drl.z);
-      this.tmpEuler.set(0, drl.ry ?? 0, drl.rz ?? 0, 'YXZ');
-      this.tmpQuat.setFromEuler(this.tmpEuler);
-      this.tmpScale.set(drl.w, drl.h, drl.d ?? 0.042);
-      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale).premultiply(vehicleTransform);
-      this.drlInst.setMatrixAt(this.drlCount, this.tmpMat);
-      this.drlInst.setColorAt(this.drlCount, this.tmpColor);
-      this.drlCount++;
+      const drls = spec.drlStrips;
+      for (let i = 0; i < drls.length && this.drlCount < this.maxDrls; i++) {
+        const drl = drls[i];
+        this.tmpPos.set(drl.x, drl.y, drl.z);
+        this.tmpEuler.set(0, drl.ry ?? 0, drl.rz ?? 0, 'YXZ');
+        this.tmpQuat.setFromEuler(this.tmpEuler);
+        this.tmpScale.set(drl.w, drl.h, drl.d ?? 0.042);
+        this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale).premultiply(vehicleTransform);
+        this.drlInst.setMatrixAt(this.drlCount, this.tmpMat);
+        this.drlInst.setColorAt(this.drlCount, this.tmpColor);
+        this.drlCount++;
+      }
     }
 
     // 3. Sculpted crimson taillight LED blades + high-mount center 3rd brake light
-    if (state.braking) {
-      this.tmpColor.setRGB(4.3, 0.22, 0.14);
-    } else if (lightsActive) {
-      this.tmpColor.setRGB(1.65, 0.065, 0.055);
-    } else {
-      this.tmpColor.setRGB(0.38, 0.025, 0.025);
-    }
+    if (!isProxy || lightsActive || state.braking) {
+      if (state.braking) {
+        this.tmpColor.setRGB(4.3, 0.22, 0.14);
+      } else if (lightsActive) {
+        this.tmpColor.setRGB(1.65, 0.065, 0.055);
+      } else {
+        this.tmpColor.setRGB(0.38, 0.025, 0.025);
+      }
 
-    const tails = spec.taillightBlades;
-    for (let i = 0; i < tails.length && this.taillightCount < this.maxTaillights; i++) {
-      const tl = tails[i];
-      this.tmpPos.set(tl.x, tl.y, tl.z);
-      this.tmpEuler.set(0, tl.ry ?? 0, tl.rz ?? 0, 'YXZ');
-      this.tmpQuat.setFromEuler(this.tmpEuler);
-      this.tmpScale.set(tl.w, tl.h, tl.d ?? 0.045);
-      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale).premultiply(vehicleTransform);
-      this.taillightInst.setMatrixAt(this.taillightCount, this.tmpMat);
-      this.taillightInst.setColorAt(this.taillightCount, this.tmpColor);
-      this.taillightCount++;
-    }
+      const tails = spec.taillightBlades;
+      for (let i = 0; i < tails.length && this.taillightCount < this.maxTaillights; i++) {
+        const tl = tails[i];
+        this.tmpPos.set(tl.x, tl.y, tl.z);
+        this.tmpEuler.set(0, tl.ry ?? 0, tl.rz ?? 0, 'YXZ');
+        this.tmpQuat.setFromEuler(this.tmpEuler);
+        this.tmpScale.set(tl.w, tl.h, tl.d ?? 0.045);
+        this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale).premultiply(vehicleTransform);
+        this.taillightInst.setMatrixAt(this.taillightCount, this.tmpMat);
+        this.taillightInst.setColorAt(this.taillightCount, this.tmpColor);
+        this.taillightCount++;
+      }
 
-    if (state.braking && this.taillightCount < this.maxTaillights) {
-      const chmsl = spec.thirdBrakeLight;
-      this.tmpPos.set(chmsl.x, chmsl.y, chmsl.z);
-      this.tmpEuler.set(0, chmsl.ry ?? 0, chmsl.rz ?? 0, 'YXZ');
-      this.tmpQuat.setFromEuler(this.tmpEuler);
-      this.tmpScale.set(chmsl.w, chmsl.h, chmsl.d ?? 0.045);
-      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale).premultiply(vehicleTransform);
-      this.taillightInst.setMatrixAt(this.taillightCount, this.tmpMat);
-      this.tmpColor.setRGB(4.6, 0.24, 0.15);
-      this.taillightInst.setColorAt(this.taillightCount, this.tmpColor);
-      this.taillightCount++;
+      if (!isProxy && state.braking && this.taillightCount < this.maxTaillights) {
+        const chmsl = spec.thirdBrakeLight;
+        this.tmpPos.set(chmsl.x, chmsl.y, chmsl.z);
+        this.tmpEuler.set(0, chmsl.ry ?? 0, chmsl.rz ?? 0, 'YXZ');
+        this.tmpQuat.setFromEuler(this.tmpEuler);
+        this.tmpScale.set(chmsl.w, chmsl.h, chmsl.d ?? 0.045);
+        this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale).premultiply(vehicleTransform);
+        this.taillightInst.setMatrixAt(this.taillightCount, this.tmpMat);
+        this.tmpColor.setRGB(4.6, 0.24, 0.15);
+        this.taillightInst.setColorAt(this.taillightCount, this.tmpColor);
+        this.taillightCount++;
+      }
     }
 
     // 4. 1.5 Hz blinking amber turn signals (front corners, side mirrors, rear clusters)
-    if (state.blinkOn && (state.hazard || state.signalSide !== 0)) {
+    if (!isProxy && state.blinkOn && (state.hazard || state.signalSide !== 0)) {
       const signals = spec.turnSignals;
       this.tmpQuat.identity();
       for (let i = 0; i < signals.length && this.signalCount < this.maxSignals; i++) {
@@ -326,9 +336,9 @@ export class TrafficLightsFX {
       }
     }
 
-    // 5. Commercial roof / trailer clearance marker LEDs (amber front/roof, red rear)
+    // 5. Commercial roof / trailer clearance marker LEDs (near full-detail only)
     const markers = spec.clearanceMarkers;
-    if (markers && markers.length > 0) {
+    if (isNear && markers && markers.length > 0) {
       const markerBoost = lightsActive ? 2.65 : 0.48;
       this.tmpQuat.identity();
       for (let i = 0; i < markers.length && this.markerCount < this.maxMarkers; i++) {
@@ -347,8 +357,8 @@ export class TrafficLightsFX {
       }
     }
 
-    // 6. Distance-culled (<= 240m) asphalt headlight & taillight ground pools
-    if (state.distSq <= POOL_CULL_DIST_SQ) {
+    // 6. Distance-culled asphalt headlight & taillight ground pools (disabled on proxy & mobile)
+    if (!isProxy && !this.mobileSimplify && state.distSq <= POOL_CULL_DIST_SQ) {
       const dist = Math.sqrt(Math.max(0, state.distSq));
       const distFade = 1 - THREE.MathUtils.smoothstep(dist, POOL_FADE_START_M, POOL_CULL_DIST_M);
       if (distFade > 0.005) {
@@ -413,7 +423,7 @@ export class TrafficLightsFX {
       this.commitPool(this.projectorInst, 0);
       this.commitPool(this.drlInst, this.drlCount);
       this.commitPool(this.taillightInst, this.taillightCount);
-      this.commitPool(this.turnSignalInst, 0);
+      this.commitPool(this.turnSignalInst, this.signalCount);
       this.commitPool(this.markerInst, 0);
       this.commitPool(this.headlightPoolInst, 0);
       this.commitPool(this.taillightPoolInst, 0);

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LOOK_SPEC, normalizeMaterialTextureSpaces } from '../../core/PerfAndLookSpec';
 import { WorldEnvironmentState } from '../WorldEnvironmentState';
 import {
   COASTAL_OCEAN_Y,
@@ -17,8 +18,8 @@ import {
   PHYSICAL_WATER_VERTEX_SHADER,
 } from './waterShader.glsl';
 
-// Coastal Ocean adaptive 256x256 radial mesh constants
-const OCEAN_GRID_SEGMENTS = 256;
+// Coastal Ocean adaptive 160x160 radial mesh constants (51.2K tris, dense near-shore & fast CPU rebuilds)
+const OCEAN_GRID_SEGMENTS = 160;
 const OCEAN_GRID_DIM = OCEAN_GRID_SEGMENTS + 1;
 const OCEAN_VERTEX_COUNT = OCEAN_GRID_DIM * OCEAN_GRID_DIM;
 const OCEAN_INDEX_COUNT = OCEAN_GRID_SEGMENTS * OCEAN_GRID_SEGMENTS * 6;
@@ -511,8 +512,10 @@ export class PhysicalWaterSystem {
     uniforms.uIsRiver = { value: opts.isRiver };
     uniforms.uIsPuddle = { value: opts.isPuddle };
     uniforms.uFlowDir = { value: new THREE.Vector2(1, 0) };
+    uniforms.uCloudUnderColor = { value: new THREE.Color(LOOK_SPEC.goldenHour.cloudUnderColorHex) };
+    uniforms.uCloudSilverColor = { value: new THREE.Color(LOOK_SPEC.goldenHour.cloudSilverColorHex) };
 
-    return new THREE.ShaderMaterial({
+    const mat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: opts.depthWrite,
       side: THREE.FrontSide,
@@ -524,6 +527,8 @@ export class PhysicalWaterSystem {
       vertexShader: PHYSICAL_WATER_VERTEX_SHADER,
       fragmentShader: PHYSICAL_WATER_FRAGMENT_SHADER,
     });
+    normalizeMaterialTextureSpaces(mat);
+    return mat;
   }
 
   public update(cameraPos: THREE.Vector3, _dt = 0.016): void {

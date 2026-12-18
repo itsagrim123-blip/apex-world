@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import {
+  LOOK_SPEC,
+  normalizeMaterialTextureSpaces,
+  VEHICLE_AXIS_GROUND_RULE,
+} from '../../core/PerfAndLookSpec';
 
 export interface PlayerWheelRigInput {
   pivot: THREE.Object3D;
@@ -8,8 +13,24 @@ export interface PlayerWheelRigInput {
   radius?: number;
 }
 
+export interface CustomWheelCornerRig {
+  corner: 'FL' | 'FR' | 'RL' | 'RR';
+  isFront: boolean;
+  isLeft: boolean;
+  radius: number;
+  width: number;
+  steerPivot: THREE.Group;
+  camberPivot: THREE.Group;
+  spinPivot: THREE.Group;
+  wheelNode: THREE.Object3D;
+  rotorNode: THREE.Object3D | null;
+  caliperNode: THREE.Object3D | null;
+  basePos: THREE.Vector3;
+}
+
 export interface FixPlayerCarMeshOptions {
   isCustomGlb?: boolean;
+  disposeReplacedGeometries?: boolean;
   wheelRigs?: PlayerWheelRigInput[];
   expectedRadius?: number;
 }
@@ -39,7 +60,8 @@ const RE_WHEEL_ASSEMBLY = /\b(wheel|tire|tyre|rim|alloy|spoke|hub|rotor|brake_?d
 const RE_NOT_WHEEL = /steering|arch|well|house|fender|flare|liner|tub|skirt/i;
 const RE_CALIPER_OR_ROTOR = /caliper|brake_?pad|rotor|brake_?disc|hat/i;
 const RE_TIRE = /tire|tyre/i;
-const RE_LENS_OR_COVER = /headlight|head_?light|taillight|tail_?light|tail_?cover|lamp_?cover|lens|fog_?light|blinker|indicator|brake_?light|light_?cover/i;
+const RE_LENS_OR_COVER = /headlight|head_?light|taillight|tail_?light|tail_?cover|lamp_?cover|lens|fog_?light|blinker|indicator|brake_?light|third_?light|light_?cover/i;
+const RE_EMITTER = /emitter|third_?light/i;
 const RE_EMBLEM_OR_BADGE = /emblem|badge|logo|crest|decal|script|lettering|monogram|nameplate|license|numplate|plate_?face|sticker|seam/i;
 const RE_GLASS = /glass|windshield|windscreen|window|canopy|sunroof|visor|overlay/i;
 const RE_INTERIOR = /cockpit|interior|seat|dash|instrument|cluster|gauge|console|steering|cabin|pedal|shifter|gearstick|headrest|carpet|floor_?mat|door_?panel|inner_?trim/i;
@@ -590,11 +612,269 @@ function centerGeometryAroundOrigin(
   }
 }
 
+function toMeshPhysicalMaterial(mat: THREE.Material): THREE.MeshPhysicalMaterial {
+  if ((mat as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
+    return mat as THREE.MeshPhysicalMaterial;
+  }
+  const src = mat as THREE.MeshStandardMaterial;
+  const phys = new THREE.MeshPhysicalMaterial({
+    name: src.name,
+    color: src.color ? src.color.clone() : new THREE.Color(0xffffff),
+    map: src.map ?? null,
+    normalMap: src.normalMap ?? null,
+    normalScale: src.normalScale ? src.normalScale.clone() : new THREE.Vector2(1, 1),
+    roughnessMap: src.roughnessMap ?? null,
+    metalnessMap: src.metalnessMap ?? null,
+    aoMap: src.aoMap ?? null,
+    aoMapIntensity: src.aoMapIntensity ?? 1,
+    emissive: src.emissive ? src.emissive.clone() : new THREE.Color(0x000000),
+    emissiveMap: src.emissiveMap ?? null,
+    emissiveIntensity: src.emissiveIntensity ?? 1,
+    metalness: src.metalness ?? 0,
+    roughness: src.roughness ?? 0.5,
+    envMapIntensity: src.envMapIntensity ?? 1,
+    transparent: src.transparent,
+    opacity: src.opacity,
+    alphaTest: src.alphaTest,
+    side: src.side,
+    depthWrite: src.depthWrite,
+    depthTest: src.depthTest,
+  });
+  return phys;
+}
+
+function calibrateSingleCarMaterial(
+  mat: THREE.Material,
+  meshName: string,
+  chainName: string,
+  upgradedMap: Map<THREE.Material, THREE.Material>
+): THREE.Material {
+  const existing = upgradedMap.get(mat);
+  if (existing) {
+    normalizeMaterialTextureSpaces(existing);
+    return existing;
+  }
+
+  normalizeMaterialTextureSpaces(mat);
+  const full = `${mat.name ?? ''} ${meshName} ${chainName}`;
+  const mName = mat.name ?? '';
+  let outMat: THREE.Material = mat;
+
+  if (/paint_player|paint_body/i.test(mName) || (/paint_body/i.test(meshName) && !/carbon|glass|trim|liner/i.test(mName))) {
+    const pm = toMeshPhysicalMaterial(mat);
+    pm.metalness = LOOK_SPEC.vehicleMaterials.paintMetalness;
+    pm.roughness = LOOK_SPEC.vehicleMaterials.paintRoughness;
+    pm.clearcoat = LOOK_SPEC.vehicleMaterials.paintClearcoat;
+    pm.clearcoatRoughness = LOOK_SPEC.vehicleMaterials.paintClearcoatRoughness;
+    pm.envMapIntensity = LOOK_SPEC.vehicleMaterials.paintEnvMapIntensity;
+    pm.reflectivity = 0.95;
+    pm.needsUpdate = true;
+    outMat = pm;
+  } else if (/carbon_aero|carbon/i.test(mName)) {
+    const pm = toMeshPhysicalMaterial(mat);
+    pm.color.set(LOOK_SPEC.vehicleMaterials.carbonColorHex);
+    pm.metalness = LOOK_SPEC.vehicleMaterials.carbonMetalness;
+    pm.roughness = LOOK_SPEC.vehicleMaterials.carbonRoughness;
+    pm.clearcoat = LOOK_SPEC.vehicleMaterials.carbonClearcoat;
+    pm.clearcoatRoughness = 0.28;
+    pm.envMapIntensity = 0.72;
+    pm.needsUpdate = true;
+    outMat = pm;
+  } else if (/glass_tinted|glass_windows/i.test(mName) || (/glass_windows|windshield/i.test(full) && !/headlight|taillight|lens/i.test(full))) {
+    const pm = toMeshPhysicalMaterial(mat);
+    pm.color.set(LOOK_SPEC.vehicleMaterials.glassColorHex);
+    pm.transparent = true;
+    pm.opacity = LOOK_SPEC.vehicleMaterials.glassOpacity;
+    pm.roughness = LOOK_SPEC.vehicleMaterials.glassRoughness;
+    pm.metalness = LOOK_SPEC.vehicleMaterials.glassMetalness;
+    pm.envMapIntensity = LOOK_SPEC.vehicleMaterials.glassEnvMapIntensity;
+    pm.clearcoat = 1.0;
+    pm.clearcoatRoughness = 0.03;
+    pm.depthWrite = false;
+    pm.side = THREE.FrontSide;
+    pm.needsUpdate = true;
+    outMat = pm;
+  } else if (/headlight_glass|taillight_glass/i.test(mName) || /headlight_glass|taillight_glass/i.test(full)) {
+    const std = mat as THREE.MeshStandardMaterial;
+    std.transparent = true;
+    std.depthWrite = false;
+    std.roughness = 0.04;
+    std.envMapIntensity = 1.65;
+    std.needsUpdate = true;
+  } else if (/tire_rubber/i.test(mName)) {
+    const std = mat as THREE.MeshStandardMaterial;
+    if (!std.map) {
+      std.color.set(LOOK_SPEC.vehicleMaterials.tireRubberHex);
+    }
+    std.roughness = LOOK_SPEC.vehicleMaterials.tireRoughness;
+    std.metalness = 0.02;
+    std.envMapIntensity = 0.65;
+    std.needsUpdate = true;
+  }
+
+  normalizeMaterialTextureSpaces(outMat);
+  upgradedMap.set(mat, outMat);
+  return outMat;
+}
+
+const WHEEL_CORNERS: ReadonlyArray<{
+  corner: 'FL' | 'FR' | 'RL' | 'RR';
+  isFront: boolean;
+  isLeft: boolean;
+  specKey: 'fl' | 'fr' | 'rl' | 'rr';
+}> = [
+  { corner: 'FL', isFront: true, isLeft: true, specKey: 'fl' },
+  { corner: 'FR', isFront: true, isLeft: false, specKey: 'fr' },
+  { corner: 'RL', isFront: false, isLeft: true, specKey: 'rl' },
+  { corner: 'RR', isFront: false, isLeft: false, specKey: 'rr' },
+];
+
+function findCornerObject(
+  carRoot: THREE.Object3D,
+  exactName: string,
+  fallbackRegex: RegExp,
+  excludeRegex?: RegExp
+): THREE.Object3D | null {
+  const exact = carRoot.getObjectByName(exactName);
+  if (exact) return exact;
+  let found: THREE.Object3D | null = null;
+  carRoot.traverse((obj) => {
+    if (found || obj === carRoot) return;
+    if (excludeRegex && excludeRegex.test(obj.name)) return;
+    if (fallbackRegex.test(obj.name)) {
+      found = obj;
+    }
+  });
+  return found;
+}
+
+/**
+ * Builds clean hierarchical corner pivots on custom GLB vehicles:
+ * `steerPivot` (exact axle center) -> `camberPivot` -> (`Caliper_*` non-spinning, `spinPivot` -> (`Wheel_*`, `Rotor_*`)).
+ */
+function buildCustomWheelCornerRigs(carRoot: THREE.Object3D): CustomWheelCornerRig[] {
+  if (Array.isArray(carRoot.userData?.wheelCornerRigs) && carRoot.userData.wheelCornerRigs.length > 0) {
+    return carRoot.userData.wheelCornerRigs as CustomWheelCornerRig[];
+  }
+
+  carRoot.updateMatrixWorld(true);
+  const rigs: CustomWheelCornerRig[] = [];
+
+  for (const def of WHEEL_CORNERS) {
+    const { corner, isFront, isLeft, specKey } = def;
+    const wheelNode = findCornerObject(
+      carRoot,
+      `Wheel_${corner}`,
+      new RegExp(`^(?:wheel|tire|tyre|rim)_?${corner}$`, 'i'),
+      RE_NOT_WHEEL
+    );
+    if (!wheelNode) continue;
+
+    const rotorNode = findCornerObject(
+      carRoot,
+      `Rotor_${corner}`,
+      new RegExp(`^(?:rotor|brake_?disc)_?${corner}$`, 'i')
+    );
+    const caliperNode = findCornerObject(
+      carRoot,
+      `Caliper_${corner}`,
+      new RegExp(`^caliper_?${corner}$`, 'i')
+    );
+
+    const wheelBox = computeObjectSpaceBox(wheelNode, carRoot, _boxA).clone();
+    if (wheelBox.isEmpty()) continue;
+
+    const axleCenter = wheelBox.getCenter(new THREE.Vector3());
+    const wheelSize = wheelBox.getSize(new THREE.Vector3());
+    const specCenter = VEHICLE_AXIS_GROUND_RULE.wheelCenters[specKey];
+    if (
+      Math.abs(axleCenter.x - specCenter[0]) < 0.015 &&
+      Math.abs(axleCenter.y - specCenter[1]) < 0.015 &&
+      Math.abs(axleCenter.z - specCenter[2]) < 0.015
+    ) {
+      // Preserve exact geometric tire spin center while staying aligned with VEHICLE_AXIS_GROUND_RULE
+      axleCenter.x = specCenter[0];
+    }
+
+    const radius = Math.max(0.1, (wheelSize.y + wheelSize.z) * 0.25);
+    const width = Math.max(0.12, wheelSize.x);
+
+    const steerPivot = new THREE.Group();
+    steerPivot.name = `WheelSteerPivot_${corner}`;
+    steerPivot.position.copy(axleCenter);
+    carRoot.add(steerPivot);
+
+    const camberPivot = new THREE.Group();
+    camberPivot.name = `WheelCamberPivot_${corner}`;
+    steerPivot.add(camberPivot);
+
+    const spinPivot = new THREE.Group();
+    spinPivot.name = `WheelSpinPivot_${corner}`;
+    camberPivot.add(spinPivot);
+
+    steerPivot.updateMatrixWorld(true);
+    camberPivot.updateMatrixWorld(true);
+    spinPivot.updateMatrixWorld(true);
+
+    // Reparent Wheel_* inside spinPivot centered locally at (0,0,0)
+    spinPivot.attach(wheelNode);
+    spinPivot.updateMatrixWorld(true);
+    const wheelLocalBox = computeObjectSpaceBox(wheelNode, spinPivot, _boxB);
+    if (!wheelLocalBox.isEmpty()) {
+      const wOff = wheelLocalBox.getCenter(_vecA);
+      if (wOff.lengthSq() > 1e-8) {
+        wheelNode.position.sub(wOff);
+      }
+    }
+
+    // Reparent Rotor_* inside spinPivot centered on YZ=(0,0) spin axis (preserving axial hub X offset)
+    if (rotorNode) {
+      spinPivot.attach(rotorNode);
+      spinPivot.updateMatrixWorld(true);
+      const rotorLocalBox = computeObjectSpaceBox(rotorNode, spinPivot, _boxB);
+      if (!rotorLocalBox.isEmpty()) {
+        const rOff = rotorLocalBox.getCenter(_vecA);
+        rotorNode.position.y -= rOff.y;
+        rotorNode.position.z -= rOff.z;
+      }
+    }
+
+    // Reparent Caliper_* inside camberPivot (child of steerPivot, outside spinPivot -> non-spinning, steers on front!)
+    if (caliperNode) {
+      camberPivot.attach(caliperNode);
+    }
+
+    const basePos = axleCenter.clone();
+    steerPivot.userData.basePos = basePos;
+
+    rigs.push({
+      corner,
+      isFront,
+      isLeft,
+      radius,
+      width,
+      steerPivot,
+      camberPivot,
+      spinPivot,
+      wheelNode,
+      rotorNode,
+      caliperNode,
+      basePos,
+    });
+  }
+
+  if (rigs.length > 0) {
+    carRoot.userData.wheelCornerRigs = rigs;
+  }
+  return rigs;
+}
+
 /**
  * Repairs player car geometry (works for both built-in `SupercarBuilder` and custom `.glb` models):
+ * - PBR material calibration & texture color-space normalization via LOOK_SPEC
  * - 38° crease-split normals on exterior body/aero panels
  * - Idempotent +0.003m Z-fighting separation & polygonOffset on lenses, emblems & glass overlays
- * - Wheel hub centering around (0,0,0) and tire rest height flushness on y = 0
+ * - Hierarchical corner pivots (steerPivot -> Caliper + spinPivot(Wheel + Rotor)) & y = 0 ground flushness
  * - Shadow casting optimization (opaque exterior body/aero/wheels only)
  */
 export function fixPlayerCarMesh(
@@ -619,6 +899,32 @@ export function fixPlayerCarMesh(
       report.fixedGeometries.length = 0;
     },
   };
+
+  // Build hierarchical corner pivots for custom GLB models before collecting/fixing meshes
+  const customCornerRigs = options.isCustomGlb ? buildCustomWheelCornerRigs(carRoot) : [];
+
+  // Calibrate PBR materials & normalize texture color spaces across all car meshes
+  const upgradedMatMap = new Map<THREE.Material, THREE.Material>();
+  carRoot.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.material) return;
+    const chain = getAncestryNameChain(mesh, carRoot);
+    if (Array.isArray(mesh.material)) {
+      let changed = false;
+      const nextMats = mesh.material.map((m) => {
+        if (!m) return m;
+        const upgraded = calibrateSingleCarMaterial(m, mesh.name, chain, upgradedMatMap);
+        if (upgraded !== m) changed = true;
+        return upgraded;
+      });
+      if (changed) mesh.material = nextMats;
+    } else {
+      const upgraded = calibrateSingleCarMaterial(mesh.material, mesh.name, chain, upgradedMatMap);
+      if (upgraded !== mesh.material) {
+        mesh.material = upgraded;
+      }
+    }
+  });
 
   // Count geometry sharing across carRoot so we never mutate shared geometries inconsistently
   const geoRefCount = new Map<THREE.BufferGeometry, number>();
@@ -751,6 +1057,7 @@ export function fixPlayerCarMesh(
       detectedCaliperMeshes.has(mesh) ||
       detectedRotorMeshes.has(mesh);
     const isLens = RE_LENS_OR_COVER.test(fullName) || (isTransparent && /lens|cover|lamp/i.test(fullName));
+    const isEmitter = RE_EMITTER.test(fullName);
     const isEmblem = RE_EMBLEM_OR_BADGE.test(fullName);
     const isGlass = RE_GLASS.test(fullName) || (isTransparent && !isLens && !isEmblem);
 
@@ -764,7 +1071,7 @@ export function fixPlayerCarMesh(
 
     const isTinyFastener =
       RE_FASTENER.test(fullName) ||
-      (!isWheel && !isOuterLensOrOverlay && maxDim < 0.06) ||
+      (!isWheel && !isOuterLensOrOverlay && !isEmitter && maxDim < 0.06) ||
       (isWheel && !isCaliperOrRotor && maxDim < 0.085 && mesh.geometry.type === 'CylinderGeometry');
 
     // Heuristic cockpit interior detection (name match OR small opaque parts nested deep inside upper cabin)
@@ -794,6 +1101,7 @@ export function fixPlayerCarMesh(
       !isInterior &&
       !isTinyFastener &&
       !isOuterLensOrOverlay &&
+      !isEmitter &&
       !isGlass &&
       !isSmoothCircularPrimitive(mesh.geometry) &&
       maxDim >= 0.08;
@@ -817,21 +1125,24 @@ export function fixPlayerCarMesh(
       }
     }
 
-    // 1b. Fix Z-fighting on headlight lenses, taillight covers, emblems/badges, and glass overlays
+    // 1b. Fix Z-fighting & renderOrder on headlight lenses, taillight covers, emblems/badges, and glass overlays
     if (isOuterLensOrOverlay || isGlass) {
+      if (isGlass || /headlight_glass|taillight_glass/i.test(fullName)) {
+        mesh.renderOrder = Math.max(mesh.renderOrder, 2);
+      }
       for (let mIdx = 0; mIdx < mats.length; mIdx++) {
         const mat = mats[mIdx];
         if (!mat) continue;
         mat.polygonOffset = true;
         mat.polygonOffsetFactor = -1;
         mat.polygonOffsetUnits = -2;
-        if ((isLens || isOuterLensOrOverlay) && mat.transparent) {
+        if ((isLens || isOuterLensOrOverlay || isGlass) && mat.transparent) {
           mat.depthWrite = false;
         }
         mat.needsUpdate = true;
       }
 
-      if (isOuterLensOrOverlay && mesh.userData.zFightFixed !== true) {
+      if (isOuterLensOrOverlay && !isEmitter && mesh.userData.zFightFixed !== true) {
         const outwardCarDir = _vecC.subVectors(meshCenter, carCenter);
         if (outwardCarDir.lengthSq() < 1e-6) {
           outwardCarDir.set(0, 1, 0);
@@ -861,17 +1172,18 @@ export function fixPlayerCarMesh(
       }
     }
 
-    // 1c. Optimize shadow casting
+    // 1c. Optimize shadow casting (only opaque chassis & wheels cast crisp shadow)
     const shouldCastShadow =
       !isInterior &&
       !isOuterLensOrOverlay &&
+      !isEmitter &&
       !isGlass &&
       !isCaliperOrRotor &&
       !isTinyFastener &&
       !isTransparent;
 
     mesh.castShadow = shouldCastShadow;
-    mesh.receiveShadow = !isTransparent && !isOuterLensOrOverlay;
+    mesh.receiveShadow = !isTransparent && !isOuterLensOrOverlay && !isEmitter;
     if (shouldCastShadow) {
       report.shadowCastEnabledCount++;
     } else {
@@ -879,8 +1191,8 @@ export function fixPlayerCarMesh(
     }
   }
 
-  // Safely dispose original GLB geometries that were fully replaced across carRoot
-  if (options.isCustomGlb) {
+  // Safely dispose original GLB geometries only when explicitly owned (never dispose shared template cache geos)
+  if (options.isCustomGlb && options.disposeReplacedGeometries) {
     for (const orig of replacedOrigGeos) {
       let stillUsed = false;
       for (let i = 0; i < allMeshes.length; i++) {
@@ -904,7 +1216,9 @@ export function fixPlayerCarMesh(
   const groundMeshes: THREE.Mesh[] =
     detectedTireMeshes.length > 0 ? detectedTireMeshes : detectedWheelMeshes;
 
-  if (options.wheelRigs && options.wheelRigs.length > 0) {
+  if (customCornerRigs.length > 0) {
+    report.wheelsCentered = customCornerRigs.length;
+  } else if (options.wheelRigs && options.wheelRigs.length > 0) {
     carRoot.updateMatrixWorld(true);
 
     for (let r = 0; r < options.wheelRigs.length; r++) {
@@ -1132,6 +1446,9 @@ export function fixPlayerCarMesh(
     for (let i = 0; i < carRoot.children.length; i++) {
       carRoot.children[i].position.y += shiftY;
     }
+    for (let r = 0; r < customCornerRigs.length; r++) {
+      customCornerRigs[r].basePos.y += shiftY;
+    }
     if (options.wheelRigs) {
       for (let r = 0; r < options.wheelRigs.length; r++) {
         options.wheelRigs[r].restY += shiftY;
@@ -1143,6 +1460,9 @@ export function fixPlayerCarMesh(
   } else if (!Number.isFinite(lowestTireMinY)) {
     lowestTireMinY = 0;
   }
+
+  carRoot.userData.groundMinY = lowestTireMinY;
+  carRoot.userData._carMeshFixed = true;
 
   report.lowestTireMinY = lowestTireMinY;
   for (const g of createdGeoSet) {

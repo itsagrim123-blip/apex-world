@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PERF_BUDGET, normalizeMaterialTextureSpaces } from '../../core/PerfAndLookSpec';
 import { injectCloudShadowShader } from '../clouds/CloudWorldCoupling';
 import { WorldEnvironmentState } from '../WorldEnvironmentState';
 import {
@@ -12,24 +13,55 @@ import {
 } from '../WorldQuery';
 import type { TerrainTextureSet } from './TerrainTextures';
 
-export const TERRAIN_TILE_SIZE = 162;
-export const TERRAIN_LATERAL_TILES = 10; // ±810m around highway centerline
-export const TERRAIN_AHEAD_M = 1100;
-export const TERRAIN_BEHIND_M = 250;
+export const TERRAIN_TILE_SIZE = 140;
+export const TERRAIN_LATERAL_TILES = 10; // ±700m around highway centerline
+export const TERRAIN_AHEAD_M = PERF_BUDGET.desktop.terrainAheadM;
+export const TERRAIN_BEHIND_M = PERF_BUDGET.desktop.terrainBehindM;
 const SKIRT_DEPTH_M = 15.0;
-const HIGH_DENSITY_STEP_M = 1.5; // within 60m of road
-const LOW_DENSITY_STEP_M = 6.0; // beyond 60m of road
+const MAX_TILES_PER_SIDE = TERRAIN_LATERAL_TILES / 2;
+const MAX_DENSE_TILES_PER_SIDE = 3;
 
-interface TileGridBuildResult {
-  positions: Float32Array;
-  normals: Float32Array;
-  uvs: Float32Array;
+const DENSE_MAX_SEGS = Math.max(
+  4,
+  Math.round(
+    TERRAIN_TILE_SIZE /
+      Math.min(PERF_BUDGET.desktop.terrainDenseStepM, PERF_BUDGET.mobile.terrainDenseStepM)
+  )
+);
+const OUTER_MAX_SEGS = Math.max(
+  4,
+  Math.round(
+    TERRAIN_TILE_SIZE /
+      Math.min(PERF_BUDGET.desktop.terrainOuterStepM, PERF_BUDGET.mobile.terrainOuterStepM)
+  )
+);
+const VERTS_PER_TILE_DENSE_MAX = (DENSE_MAX_SEGS + 1) * (DENSE_MAX_SEGS + 1) + (DENSE_MAX_SEGS + 1) * 4;
+const VERTS_PER_TILE_OUTER_MAX = (OUTER_MAX_SEGS + 1) * (OUTER_MAX_SEGS + 1) + (OUTER_MAX_SEGS + 1) * 4;
+const INDICES_PER_TILE_DENSE_MAX = DENSE_MAX_SEGS * DENSE_MAX_SEGS * 6 + DENSE_MAX_SEGS * 4 * 6;
+const INDICES_PER_TILE_OUTER_MAX = OUTER_MAX_SEGS * OUTER_MAX_SEGS * 6 + OUTER_MAX_SEGS * 4 * 6;
+
+const MAX_VERTS_PER_SIDE =
+  MAX_DENSE_TILES_PER_SIDE * VERTS_PER_TILE_DENSE_MAX +
+  (MAX_TILES_PER_SIDE - MAX_DENSE_TILES_PER_SIDE) * VERTS_PER_TILE_OUTER_MAX;
+const MAX_INDICES_PER_SIDE =
+  MAX_DENSE_TILES_PER_SIDE * INDICES_PER_TILE_DENSE_MAX +
+  (MAX_TILES_PER_SIDE - MAX_DENSE_TILES_PER_SIDE) * INDICES_PER_TILE_OUTER_MAX;
+
+interface PooledSideMesh {
+  mesh: THREE.Mesh;
+  geo: THREE.BufferGeometry;
+  pos: Float32Array;
+  norm: Float32Array;
+  uv: Float32Array;
   meta: Float32Array;
   biomes: Float32Array;
-  indices: Uint32Array;
-  vertexCount: number;
-  indexCount: number;
-  highDensity: boolean;
+  indices: Uint16Array;
+  posAttr: THREE.BufferAttribute;
+  normAttr: THREE.BufferAttribute;
+  uvAttr: THREE.BufferAttribute;
+  metaAttr: THREE.BufferAttribute;
+  biomeAttr: THREE.BufferAttribute;
+  indexAttr: THREE.BufferAttribute;
 }
 
 interface TerrainRowBatch {
@@ -39,10 +71,8 @@ interface TerrainRowBatch {
   anchorAbsX: number;
   anchorAbsZ: number;
   group: THREE.Group;
-  westMesh: THREE.Mesh;
-  eastMesh: THREE.Mesh;
-  westGeo: THREE.BufferGeometry;
-  eastGeo: THREE.BufferGeometry;
+  west: PooledSideMesh;
+  east: PooledSideMesh;
   highDensityTiles: number;
   tileCount: number;
 }
@@ -111,11 +141,12 @@ const tmpBiome: BiomeWeights = {
   elevationIntensity: 0.72,
 };
 
-function isTileNearRoad(tileMinX: number, tileMinZ: number): boolean {
+function isTileNearRoad(tileMinX: number, tileMinZ: number, denseRadiusM: number): boolean {
   const half = TERRAIN_TILE_SIZE * 0.5;
   const maxX = tileMinX + TERRAIN_TILE_SIZE;
   const maxZ = tileMinZ + TERRAIN_TILE_SIZE;
-  // Check center, 4 corners, and 4 edge midpoints against road corridor (threshold 72m covers 60m + curvature margin)
+  const threshold = denseRadiusM + 18.0;
+  // Check center, 4 corners, and 4 edge midpoints against road corridor
   const pts: ReadonlyArray<[number, number]> = [
     [tileMinX + half, tileMinZ + half],
     [tileMinX, tileMinZ],
@@ -129,39 +160,77 @@ function isTileNearRoad(tileMinX: number, tileMinZ: number): boolean {
   ];
   for (let i = 0; i < pts.length; i++) {
     const p = getRoadSignedDistance(pts[i][0], pts[i][1], tmpProx);
-    if (p.outsideAsphaltDist <= 74.0) return true;
+    if (p.outsideAsphaltDist <= threshold) return true;
   }
   return false;
 }
 
-function buildSingleTileBuffers(
+function createPooledSideMesh(material: THREE.Material): PooledSideMesh {
+  const pos = new Float32Array(MAX_VERTS_PER_SIDE * 3);
+  const norm = new Float32Array(MAX_VERTS_PER_SIDE * 3);
+  const uv = new Float32Array(MAX_VERTS_PER_SIDE * 2);
+  const meta = new Float32Array(MAX_VERTS_PER_SIDE * 4);
+  const biomes = new Float32Array(MAX_VERTS_PER_SIDE * 4);
+  const indices = new Uint16Array(MAX_INDICES_PER_SIDE);
+
+  const posAttr = new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage);
+  const normAttr = new THREE.BufferAttribute(norm, 3).setUsage(THREE.DynamicDrawUsage);
+  const uvAttr = new THREE.BufferAttribute(uv, 2).setUsage(THREE.DynamicDrawUsage);
+  const metaAttr = new THREE.BufferAttribute(meta, 4).setUsage(THREE.DynamicDrawUsage);
+  const biomeAttr = new THREE.BufferAttribute(biomes, 4).setUsage(THREE.DynamicDrawUsage);
+  const indexAttr = new THREE.BufferAttribute(indices, 1).setUsage(THREE.DynamicDrawUsage);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', posAttr);
+  geo.setAttribute('normal', normAttr);
+  geo.setAttribute('uv', uvAttr);
+  geo.setAttribute('aTerrainMeta', metaAttr);
+  geo.setAttribute('aBiomeWeights', biomeAttr);
+  geo.setIndex(indexAttr);
+  geo.setDrawRange(0, 0);
+  geo.boundingBox = new THREE.Box3();
+  geo.boundingSphere = new THREE.Sphere();
+
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.receiveShadow = true;
+  mesh.castShadow = false;
+
+  return {
+    mesh,
+    geo,
+    pos,
+    norm,
+    uv,
+    meta,
+    biomes,
+    indices,
+    posAttr,
+    normAttr,
+    uvAttr,
+    metaAttr,
+    biomeAttr,
+    indexAttr,
+  };
+}
+
+function writeTileIntoSideBuffer(
+  side: PooledSideMesh,
   tileMinAbsX: number,
   tileMinAbsZ: number,
   anchorAbsX: number,
   anchorAbsZ: number,
-  highDensity: boolean
-): TileGridBuildResult {
-  const step = highDensity ? HIGH_DENSITY_STEP_M : LOW_DENSITY_STEP_M;
-  const segs = Math.round(TERRAIN_TILE_SIZE / step); // 80 or 20
+  segs: number,
+  vBase: number,
+  iBase: number,
+  bounds: { minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number }
+): { nextVBase: number; nextIBase: number } {
+  const step = TERRAIN_TILE_SIZE / segs;
   const cols = segs + 1;
   const surfaceVertCount = cols * cols;
   const perimeterRingCount = cols * 4;
-  const totalVerts = surfaceVertCount + perimeterRingCount;
+  const totalTileVerts = surfaceVertCount + perimeterRingCount;
 
-  const surfaceIndexCount = segs * segs * 6;
-  const skirtIndexCount = segs * 4 * 6;
-  const totalIndices = surfaceIndexCount + skirtIndexCount;
-
-  const positions = new Float32Array(totalVerts * 3);
-  const normals = new Float32Array(totalVerts * 3);
-  const uvs = new Float32Array(totalVerts * 2);
-  const meta = new Float32Array(totalVerts * 4);
-  const biomes = new Float32Array(totalVerts * 4);
-  const indices = new Uint32Array(totalIndices);
-
-  const rawHeights = new Float32Array(surfaceVertCount);
-  const rawOutside = new Float32Array(surfaceVertCount);
-  const rawMoisture = new Float32Array(surfaceVertCount);
+  const { pos, norm, uv, meta, biomes, indices } = side;
 
   // 1. Sample deterministic WorldQuery heights (sink slightly under road deck to eliminate Z-fighting)
   for (let gz = 0; gz < cols; gz++) {
@@ -169,32 +238,38 @@ function buildSingleTileBuffers(
     const w = getBiomeBlend(absZ, tmpBiome);
     for (let gx = 0; gx < cols; gx++) {
       const absX = tileMinAbsX + gx * step;
-      const vi = gz * cols + gx;
+      const vi = vBase + gz * cols + gx;
       const ts = getTerrainHeight(absX, absZ, tmpSample);
       let y = ts.height;
       if (ts.onRoad) {
         const underSink = smoothstep(0.0, -0.45, ts.outsideAsphaltDist) * 0.4;
         y = ts.roadY - 0.04 - underSink;
       }
-      rawHeights[vi] = y;
-      rawOutside[vi] = ts.outsideAsphaltDist;
-      rawMoisture[vi] = ts.moisture;
 
-      normals[vi * 3] = ts.normal.x;
-      normals[vi * 3 + 1] = ts.normal.y;
-      normals[vi * 3 + 2] = ts.normal.z;
+      const lx = absX - anchorAbsX;
+      const lz = absZ - anchorAbsZ;
+      if (lx < bounds.minX) bounds.minX = lx;
+      if (lx > bounds.maxX) bounds.maxX = lx;
+      if (y - SKIRT_DEPTH_M < bounds.minY) bounds.minY = y - SKIRT_DEPTH_M;
+      if (y > bounds.maxY) bounds.maxY = y;
+      if (lz < bounds.minZ) bounds.minZ = lz;
+      if (lz > bounds.maxZ) bounds.maxZ = lz;
+
+      norm[vi * 3] = ts.normal.x;
+      norm[vi * 3 + 1] = ts.normal.y;
+      norm[vi * 3 + 2] = ts.normal.z;
+
+      pos[vi * 3] = lx;
+      pos[vi * 3 + 1] = y;
+      pos[vi * 3 + 2] = lz;
+
+      uv[vi * 2] = lx * 0.125;
+      uv[vi * 2 + 1] = lz * 0.125;
+
+      meta[vi * 4] = ts.outsideAsphaltDist;
+      meta[vi * 4 + 1] = ts.moisture;
       meta[vi * 4 + 2] = ts.slope;
-
-      positions[vi * 3] = absX - anchorAbsX;
-      positions[vi * 3 + 1] = rawHeights[vi];
-      positions[vi * 3 + 2] = absZ - anchorAbsZ;
-
-      uvs[vi * 2] = (absX % 1024) * 0.125;
-      uvs[vi * 2 + 1] = (absZ % 1024) * 0.125;
-
-      meta[vi * 4] = rawOutside[vi];
-      meta[vi * 4 + 1] = rawMoisture[vi];
-      meta[vi * 4 + 3] = rawHeights[vi];
+      meta[vi * 4 + 3] = y;
 
       biomes[vi * 4] = w.coastal;
       biomes[vi * 4 + 1] = w.alpine;
@@ -204,10 +279,10 @@ function buildSingleTileBuffers(
   }
 
   // 2. Surface quad indices (CCW upward-facing +Y)
-  let ptr = 0;
+  let ptr = iBase;
   for (let gz = 0; gz < segs; gz++) {
     for (let gx = 0; gx < segs; gx++) {
-      const a = gz * cols + gx;
+      const a = vBase + gz * cols + gx;
       const b = a + 1;
       const c = a + cols;
       const d = c + 1;
@@ -221,19 +296,19 @@ function buildSingleTileBuffers(
   }
 
   // 3. 15m downward perimeter vertical skirts on all 4 edges to eliminate cracks
-  let skirtVertPtr = surfaceVertCount;
+  let skirtVertPtr = vBase + surfaceVertCount;
   const copySkirtVert = (srcIdx: number): number => {
     const dst = skirtVertPtr++;
-    positions[dst * 3] = positions[srcIdx * 3];
-    positions[dst * 3 + 1] = positions[srcIdx * 3 + 1] - SKIRT_DEPTH_M;
-    positions[dst * 3 + 2] = positions[srcIdx * 3 + 2];
+    pos[dst * 3] = pos[srcIdx * 3];
+    pos[dst * 3 + 1] = pos[srcIdx * 3 + 1] - SKIRT_DEPTH_M;
+    pos[dst * 3 + 2] = pos[srcIdx * 3 + 2];
 
-    normals[dst * 3] = normals[srcIdx * 3];
-    normals[dst * 3 + 1] = normals[srcIdx * 3 + 1];
-    normals[dst * 3 + 2] = normals[srcIdx * 3 + 2];
+    norm[dst * 3] = norm[srcIdx * 3];
+    norm[dst * 3 + 1] = norm[srcIdx * 3 + 1];
+    norm[dst * 3 + 2] = norm[srcIdx * 3 + 2];
 
-    uvs[dst * 2] = uvs[srcIdx * 2];
-    uvs[dst * 2 + 1] = uvs[srcIdx * 2 + 1];
+    uv[dst * 2] = uv[srcIdx * 2];
+    uv[dst * 2 + 1] = uv[srcIdx * 2 + 1];
 
     meta[dst * 4] = meta[srcIdx * 4];
     meta[dst * 4 + 1] = meta[srcIdx * 4 + 1];
@@ -249,12 +324,12 @@ function buildSingleTileBuffers(
 
   // Edge 0: North (gz = 0, gx = 0..segs) facing -Z
   const northStart = skirtVertPtr;
-  for (let gx = 0; gx < cols; gx++) copySkirtVert(gx);
+  for (let gx = 0; gx < cols; gx++) copySkirtVert(vBase + gx);
   for (let gx = 0; gx < segs; gx++) {
-    const t0 = gx;
-    const t1 = gx + 1;
+    const t0 = vBase + gx;
+    const t1 = t0 + 1;
     const b0 = northStart + gx;
-    const b1 = northStart + gx + 1;
+    const b1 = b0 + 1;
     indices[ptr++] = t0;
     indices[ptr++] = t1;
     indices[ptr++] = b0;
@@ -265,12 +340,12 @@ function buildSingleTileBuffers(
 
   // Edge 1: South (gz = segs, gx = 0..segs) facing +Z
   const southStart = skirtVertPtr;
-  for (let gx = 0; gx < cols; gx++) copySkirtVert(segs * cols + gx);
+  for (let gx = 0; gx < cols; gx++) copySkirtVert(vBase + segs * cols + gx);
   for (let gx = 0; gx < segs; gx++) {
-    const t0 = segs * cols + gx;
+    const t0 = vBase + segs * cols + gx;
     const t1 = t0 + 1;
     const b0 = southStart + gx;
-    const b1 = southStart + gx + 1;
+    const b1 = b0 + 1;
     indices[ptr++] = t0;
     indices[ptr++] = b0;
     indices[ptr++] = t1;
@@ -281,12 +356,12 @@ function buildSingleTileBuffers(
 
   // Edge 2: West (gx = 0, gz = 0..segs) facing -X
   const westStart = skirtVertPtr;
-  for (let gz = 0; gz < cols; gz++) copySkirtVert(gz * cols);
+  for (let gz = 0; gz < cols; gz++) copySkirtVert(vBase + gz * cols);
   for (let gz = 0; gz < segs; gz++) {
-    const t0 = gz * cols;
-    const t1 = (gz + 1) * cols;
+    const t0 = vBase + gz * cols;
+    const t1 = vBase + (gz + 1) * cols;
     const b0 = westStart + gz;
-    const b1 = westStart + gz + 1;
+    const b1 = b0 + 1;
     indices[ptr++] = t0;
     indices[ptr++] = b0;
     indices[ptr++] = t1;
@@ -297,12 +372,12 @@ function buildSingleTileBuffers(
 
   // Edge 3: East (gx = segs, gz = 0..segs) facing +X
   const eastStart = skirtVertPtr;
-  for (let gz = 0; gz < cols; gz++) copySkirtVert(gz * cols + segs);
+  for (let gz = 0; gz < cols; gz++) copySkirtVert(vBase + gz * cols + segs);
   for (let gz = 0; gz < segs; gz++) {
-    const t0 = gz * cols + segs;
-    const t1 = (gz + 1) * cols + segs;
+    const t0 = vBase + gz * cols + segs;
+    const t1 = vBase + (gz + 1) * cols + segs;
     const b0 = eastStart + gz;
-    const b1 = eastStart + gz + 1;
+    const b1 = b0 + 1;
     indices[ptr++] = t0;
     indices[ptr++] = t1;
     indices[ptr++] = b0;
@@ -312,62 +387,49 @@ function buildSingleTileBuffers(
   }
 
   return {
-    positions,
-    normals,
-    uvs,
-    meta,
-    biomes,
-    indices,
-    vertexCount: totalVerts,
-    indexCount: ptr,
-    highDensity,
+    nextVBase: vBase + totalTileVerts,
+    nextIBase: ptr,
   };
 }
 
-function mergeTilesIntoGeometry(tiles: TileGridBuildResult[]): THREE.BufferGeometry {
-  let totalVerts = 0;
-  let totalIndices = 0;
-  for (let i = 0; i < tiles.length; i++) {
-    totalVerts += tiles[i].vertexCount;
-    totalIndices += tiles[i].indexCount;
-  }
+function finalizeSideUpload(
+  side: PooledSideMesh,
+  usedVerts: number,
+  usedIndices: number,
+  bounds: { minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number }
+): void {
+  side.posAttr.clearUpdateRanges();
+  side.posAttr.addUpdateRange(0, usedVerts * 3);
+  side.posAttr.needsUpdate = true;
 
-  const pos = new Float32Array(totalVerts * 3);
-  const norm = new Float32Array(totalVerts * 3);
-  const uv = new Float32Array(totalVerts * 2);
-  const meta = new Float32Array(totalVerts * 4);
-  const biomes = new Float32Array(totalVerts * 4);
-  const indices = new Uint32Array(totalIndices);
+  side.normAttr.clearUpdateRanges();
+  side.normAttr.addUpdateRange(0, usedVerts * 3);
+  side.normAttr.needsUpdate = true;
 
-  let vOffset = 0;
-  let iOffset = 0;
-  for (let t = 0; t < tiles.length; t++) {
-    const tile = tiles[t];
-    pos.set(tile.positions, vOffset * 3);
-    norm.set(tile.normals, vOffset * 3);
-    uv.set(tile.uvs, vOffset * 2);
-    meta.set(tile.meta, vOffset * 4);
-    biomes.set(tile.biomes, vOffset * 4);
+  side.uvAttr.clearUpdateRanges();
+  side.uvAttr.addUpdateRange(0, usedVerts * 2);
+  side.uvAttr.needsUpdate = true;
 
-    const srcIdx = tile.indices;
-    for (let j = 0; j < tile.indexCount; j++) {
-      indices[iOffset + j] = srcIdx[j] + vOffset;
+  side.metaAttr.clearUpdateRanges();
+  side.metaAttr.addUpdateRange(0, usedVerts * 4);
+  side.metaAttr.needsUpdate = true;
+
+  side.biomeAttr.clearUpdateRanges();
+  side.biomeAttr.addUpdateRange(0, usedVerts * 4);
+  side.biomeAttr.needsUpdate = true;
+
+  side.indexAttr.clearUpdateRanges();
+  side.indexAttr.addUpdateRange(0, usedIndices);
+  side.indexAttr.needsUpdate = true;
+
+  side.geo.setDrawRange(0, usedIndices);
+  if (side.geo.boundingBox) {
+    side.geo.boundingBox.min.set(bounds.minX, bounds.minY, bounds.minZ);
+    side.geo.boundingBox.max.set(bounds.maxX, bounds.maxY, bounds.maxZ);
+    if (side.geo.boundingSphere) {
+      side.geo.boundingBox.getBoundingSphere(side.geo.boundingSphere);
     }
-
-    vOffset += tile.vertexCount;
-    iOffset += tile.indexCount;
   }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  geo.setAttribute('aTerrainMeta', new THREE.BufferAttribute(meta, 4));
-  geo.setAttribute('aBiomeWeights', new THREE.BufferAttribute(biomes, 4));
-  geo.setIndex(new THREE.BufferAttribute(indices, 1));
-  geo.computeBoundingBox();
-  geo.computeBoundingSphere();
-  return geo;
 }
 
 function createTerrainMaterial(textures: TerrainTextureSet): THREE.MeshStandardMaterial {
@@ -659,6 +721,7 @@ function createTerrainMaterial(textures: TerrainTextureSet): THREE.MeshStandardM
   };
 
   injectCloudShadowShader(mat, 0.92);
+  normalizeMaterialTextureSpaces(mat);
   return mat;
 }
 
@@ -666,12 +729,19 @@ export class TerrainChunkSystem {
   public readonly container = new THREE.Group();
   private readonly material: THREE.MeshStandardMaterial;
   private readonly rows = new Map<number, TerrainRowBatch>();
+  private readonly rowPool: TerrainRowBatch[] = [];
 
   private disposedTilesCount = 0;
   private mobileMode = false;
 
   public setMobileMode(mobile: boolean): void {
+    if (this.mobileMode === mobile) return;
     this.mobileMode = mobile;
+    // Rebuild active rows cleanly when switching between desktop/mobile PERF_BUDGET steps
+    for (const row of this.rows.values()) {
+      this.recycleRow(row);
+    }
+    this.rows.clear();
   }
 
   constructor(private readonly textures: TerrainTextureSet) {
@@ -682,17 +752,19 @@ export class TerrainChunkSystem {
   public update(cameraPos: THREE.Vector3, maxRowsPerFrame = 3): void {
     const worldOffset = WorldEnvironmentState.uniforms.uWorldOffset.value;
     const camAbsZ = cameraPos.z + worldOffset.z;
+    const budget = this.mobileMode ? PERF_BUDGET.mobile : PERF_BUDGET.desktop;
 
-    // Forward is -Z: ahead (+1100m desktop, +520m mobile) is camAbsZ - aheadM, behind (-250m) is camAbsZ + 250
-    const aheadM = this.mobileMode ? 520 : TERRAIN_AHEAD_M;
+    // Forward is -Z: ahead (640m desktop / 420m mobile), behind (140m / 100m)
+    const aheadM = budget.terrainAheadM;
+    const behindM = budget.terrainBehindM;
     const minIz = Math.floor((camAbsZ - aheadM) / TERRAIN_TILE_SIZE);
-    const maxIz = Math.floor((camAbsZ + TERRAIN_BEHIND_M) / TERRAIN_TILE_SIZE);
+    const maxIz = Math.floor((camAbsZ + behindM) / TERRAIN_TILE_SIZE);
 
-    // Dispose any row whose nearest edge is > 250m behind camera (distZ > 250) or far out of ahead window
+    // Recycle any row whose nearest edge is > behindM behind camera or far out of ahead window
     for (const [iz, row] of this.rows.entries()) {
       const distBehind = row.minAbsZ - camAbsZ;
-      if (distBehind > TERRAIN_BEHIND_M || iz < minIz - 1) {
-        this.disposeRow(row);
+      if (distBehind > behindM || iz < minIz - 1) {
+        this.recycleRow(row);
         this.rows.delete(iz);
       }
     }
@@ -713,13 +785,93 @@ export class TerrainChunkSystem {
     const limit = Math.min(missingIz.length, Math.max(1, maxRowsPerFrame));
     for (let i = 0; i < limit; i++) {
       const iz = missingIz[i];
-      const row = this.buildRow(iz, worldOffset);
+      const row = this.acquireAndPopulateRow(iz, worldOffset, budget);
       this.rows.set(iz, row);
       this.container.add(row.group);
     }
   }
 
-  private buildRow(iz: number, worldOffset: THREE.Vector3): TerrainRowBatch {
+  private createPooledRow(): TerrainRowBatch {
+    const west = createPooledSideMesh(this.material);
+    const east = createPooledSideMesh(this.material);
+    const group = new THREE.Group();
+    group.add(west.mesh);
+    group.add(east.mesh);
+    return {
+      iz: 0,
+      minAbsZ: 0,
+      maxAbsZ: 0,
+      anchorAbsX: 0,
+      anchorAbsZ: 0,
+      group,
+      west,
+      east,
+      highDensityTiles: 0,
+      tileCount: TERRAIN_LATERAL_TILES,
+    };
+  }
+
+  private populateSide(
+    side: PooledSideMesh,
+    offsets: readonly number[],
+    centerIx: number,
+    minAbsZ: number,
+    anchorAbsX: number,
+    anchorAbsZ: number,
+    denseRadiusM: number,
+    denseSegs: number,
+    outerSegs: number
+  ): number {
+    let vBase = 0;
+    let iBase = 0;
+    let denseCount = 0;
+    const bounds = {
+      minX: Infinity,
+      minY: Infinity,
+      minZ: Infinity,
+      maxX: -Infinity,
+      maxY: -Infinity,
+      maxZ: -Infinity,
+    };
+
+    for (let k = 0; k < offsets.length; k++) {
+      const ix = centerIx + offsets[k];
+      const tileMinAbsX = ix * TERRAIN_TILE_SIZE;
+      let highDensity = isTileNearRoad(tileMinAbsX, minAbsZ, denseRadiusM);
+      if (highDensity) {
+        if (denseCount < MAX_DENSE_TILES_PER_SIDE) {
+          denseCount++;
+        } else {
+          highDensity = false;
+        }
+      }
+      const segs = highDensity ? denseSegs : outerSegs;
+      const res = writeTileIntoSideBuffer(
+        side,
+        tileMinAbsX,
+        minAbsZ,
+        anchorAbsX,
+        anchorAbsZ,
+        segs,
+        vBase,
+        iBase,
+        bounds
+      );
+      vBase = res.nextVBase;
+      iBase = res.nextIBase;
+    }
+
+    finalizeSideUpload(side, vBase, iBase, bounds);
+    return denseCount;
+  }
+
+  private acquireAndPopulateRow(
+    iz: number,
+    worldOffset: THREE.Vector3,
+    budget: (typeof PERF_BUDGET)['desktop'] | (typeof PERF_BUDGET)['mobile']
+  ): TerrainRowBatch {
+    const row = this.rowPool.pop() ?? this.createPooledRow();
+
     const minAbsZ = iz * TERRAIN_TILE_SIZE;
     const maxAbsZ = minAbsZ + TERRAIN_TILE_SIZE;
     const midAbsZ = minAbsZ + TERRAIN_TILE_SIZE * 0.5;
@@ -729,64 +881,57 @@ export class TerrainChunkSystem {
     const anchorAbsX = centerIx * TERRAIN_TILE_SIZE;
     const anchorAbsZ = minAbsZ;
 
-    const westTiles: TileGridBuildResult[] = [];
-    const eastTiles: TileGridBuildResult[] = [];
-    let highDensityCount = 0;
+    const denseSegs = Math.max(4, Math.round(TERRAIN_TILE_SIZE / budget.terrainDenseStepM));
+    const outerSegs = Math.max(4, Math.round(TERRAIN_TILE_SIZE / budget.terrainOuterStepM));
 
-    for (let offset = -5; offset < 5; offset++) {
-      const ix = centerIx + offset;
-      const tileMinAbsX = ix * TERRAIN_TILE_SIZE;
-      const highDensity = isTileNearRoad(tileMinAbsX, minAbsZ);
-      if (highDensity) highDensityCount++;
-
-      const tile = buildSingleTileBuffers(
-        tileMinAbsX,
-        minAbsZ,
-        anchorAbsX,
-        anchorAbsZ,
-        highDensity
-      );
-      if (offset < 0) westTiles.push(tile);
-      else eastTiles.push(tile);
-    }
-
-    const westGeo = mergeTilesIntoGeometry(westTiles);
-    const eastGeo = mergeTilesIntoGeometry(eastTiles);
-
-    const westMesh = new THREE.Mesh(westGeo, this.material);
-    westMesh.receiveShadow = true;
-    westMesh.castShadow = false;
-
-    const eastMesh = new THREE.Mesh(eastGeo, this.material);
-    eastMesh.receiveShadow = true;
-    eastMesh.castShadow = false;
-
-    const group = new THREE.Group();
-    group.position.set(anchorAbsX - worldOffset.x, 0, anchorAbsZ - worldOffset.z);
-    group.add(westMesh);
-    group.add(eastMesh);
-
-    return {
-      iz,
+    // Populate innermost road-adjacent tiles first so dense budget prioritizes road corridor
+    const westDense = this.populateSide(
+      row.west,
+      [-1, -2, -3, -4, -5],
+      centerIx,
       minAbsZ,
-      maxAbsZ,
       anchorAbsX,
       anchorAbsZ,
-      group,
-      westMesh,
-      eastMesh,
-      westGeo,
-      eastGeo,
-      highDensityTiles: highDensityCount,
-      tileCount: TERRAIN_LATERAL_TILES,
-    };
+      budget.terrainDenseRadiusM,
+      denseSegs,
+      outerSegs
+    );
+    const eastDense = this.populateSide(
+      row.east,
+      [0, 1, 2, 3, 4],
+      centerIx,
+      minAbsZ,
+      anchorAbsX,
+      anchorAbsZ,
+      budget.terrainDenseRadiusM,
+      denseSegs,
+      outerSegs
+    );
+
+    row.iz = iz;
+    row.minAbsZ = minAbsZ;
+    row.maxAbsZ = maxAbsZ;
+    row.anchorAbsX = anchorAbsX;
+    row.anchorAbsZ = anchorAbsZ;
+    row.highDensityTiles = westDense + eastDense;
+    row.tileCount = TERRAIN_LATERAL_TILES;
+    row.group.visible = true;
+    row.group.position.set(anchorAbsX - worldOffset.x, 0, anchorAbsZ - worldOffset.z);
+
+    return row;
   }
 
-  private disposeRow(row: TerrainRowBatch): void {
+  private recycleRow(row: TerrainRowBatch): void {
     this.container.remove(row.group);
-    row.westGeo.dispose();
-    row.eastGeo.dispose();
+    row.group.visible = false;
+    this.rowPool.push(row);
     this.disposedTilesCount += row.tileCount;
+  }
+
+  private destroyRow(row: TerrainRowBatch): void {
+    this.container.remove(row.group);
+    row.west.geo.dispose();
+    row.east.geo.dispose();
   }
 
   public onOriginShift(shift: THREE.Vector3): void {
@@ -797,7 +942,7 @@ export class TerrainChunkSystem {
 
   public reset(): void {
     for (const row of this.rows.values()) {
-      this.disposeRow(row);
+      this.recycleRow(row);
     }
     this.rows.clear();
   }
@@ -827,7 +972,14 @@ export class TerrainChunkSystem {
   }
 
   public dispose(): void {
-    this.reset();
+    for (const row of this.rows.values()) {
+      this.destroyRow(row);
+    }
+    this.rows.clear();
+    for (let i = 0; i < this.rowPool.length; i++) {
+      this.destroyRow(this.rowPool[i]);
+    }
+    this.rowPool.length = 0;
     this.container.removeFromParent();
     this.material.dispose();
   }

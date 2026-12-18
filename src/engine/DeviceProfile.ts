@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { PERF_BUDGET } from '../core/PerfAndLookSpec';
 import type { GraphicsPreset, ShadowResolution } from '../types/sim';
 
 export type GraphicsTier = 'auto' | 'ultra' | 'high' | 'mobile_balanced' | 'battery_saver';
@@ -67,90 +68,90 @@ export const TIER_BUDGETS: Record<ResolvedGraphicsTier, TierBudget> = {
   ultra: {
     tier: 'ultra',
     label: 'Ultra',
-    maxDpr: 2.0,
-    shadowMapSize: 2048,
+    maxDpr: PERF_BUDGET.desktop.maxDpr,
+    shadowMapSize: PERF_BUDGET.desktop.shadowMapSize as ShadowResolution,
     shadowsEnabled: true,
     contactShadowOnly: false,
     nearShadowOnly: false,
     cloudEnabled: true,
-    cloudFboScale: 0.5,
-    cloudRaySteps: 40,
-    planarReflections: true,
-    waterReflectionsMode: 'planar',
+    cloudFboScale: PERF_BUDGET.desktop.cloudFboScale,
+    cloudRaySteps: PERF_BUDGET.desktop.cloudMaxSteps,
+    planarReflections: PERF_BUDGET.desktop.usePlanarSceneRerender,
+    waterReflectionsMode: 'fresnel',
     grassDensityScale: 1.0,
-    grassRadiusM: 65,
+    grassRadiusM: PERF_BUDGET.desktop.grassFadeEndM,
     bloomEnabled: true,
-    bloomHalfRes: true,
-    smaaEnabled: true,
+    bloomHalfRes: PERF_BUDGET.desktop.useHalfResBloom,
+    smaaEnabled: PERF_BUDGET.desktop.useSmaa,
     dofEnabled: true,
     postProcessBypass: false,
-    targetDrawCalls: 140,
+    targetDrawCalls: PERF_BUDGET.desktop.maxDrawCalls,
     mappedGraphicsPreset: 'ultra',
   },
   high: {
     tier: 'high',
     label: 'High',
-    maxDpr: 2.0,
-    shadowMapSize: 2048,
+    maxDpr: PERF_BUDGET.desktop.maxDpr,
+    shadowMapSize: PERF_BUDGET.desktop.shadowMapSize as ShadowResolution,
     shadowsEnabled: true,
     contactShadowOnly: false,
     nearShadowOnly: false,
     cloudEnabled: true,
-    cloudFboScale: 0.5,
-    cloudRaySteps: 40,
-    planarReflections: true,
-    waterReflectionsMode: 'planar',
-    grassDensityScale: 0.85,
-    grassRadiusM: 58,
+    cloudFboScale: PERF_BUDGET.desktop.cloudFboScale,
+    cloudRaySteps: Math.min(20, PERF_BUDGET.desktop.cloudMaxSteps),
+    planarReflections: PERF_BUDGET.desktop.usePlanarSceneRerender,
+    waterReflectionsMode: 'fresnel',
+    grassDensityScale: 0.78,
+    grassRadiusM: Math.round(PERF_BUDGET.desktop.grassFadeEndM * 0.9),
     bloomEnabled: true,
-    bloomHalfRes: true,
-    smaaEnabled: true,
+    bloomHalfRes: PERF_BUDGET.desktop.useHalfResBloom,
+    smaaEnabled: PERF_BUDGET.desktop.useSmaa,
     dofEnabled: true,
     postProcessBypass: false,
-    targetDrawCalls: 140,
+    targetDrawCalls: PERF_BUDGET.desktop.maxDrawCalls,
     mappedGraphicsPreset: 'high',
   },
   mobile_balanced: {
     tier: 'mobile_balanced',
     label: 'Mobile Balanced',
-    maxDpr: 1.5,
-    shadowMapSize: 1024,
+    maxDpr: PERF_BUDGET.mobile.maxDpr,
+    shadowMapSize: PERF_BUDGET.mobile.shadowMapSize as ShadowResolution,
     shadowsEnabled: true,
     contactShadowOnly: false,
     nearShadowOnly: true,
     cloudEnabled: true,
-    cloudFboScale: 0.35,
-    cloudRaySteps: 22,
-    planarReflections: false,
+    cloudFboScale: PERF_BUDGET.mobile.cloudFboScale,
+    cloudRaySteps: PERF_BUDGET.mobile.cloudMaxSteps,
+    planarReflections: PERF_BUDGET.mobile.usePlanarSceneRerender,
     waterReflectionsMode: 'fresnel',
-    grassDensityScale: 0.45,
-    grassRadiusM: 38,
+    grassDensityScale: 0.37,
+    grassRadiusM: PERF_BUDGET.mobile.grassFadeEndM,
     bloomEnabled: true,
-    bloomHalfRes: true,
-    smaaEnabled: false,
+    bloomHalfRes: PERF_BUDGET.mobile.useHalfResBloom,
+    smaaEnabled: PERF_BUDGET.mobile.useSmaa,
     dofEnabled: false,
     postProcessBypass: false,
-    targetDrawCalls: 65,
+    targetDrawCalls: PERF_BUDGET.mobile.maxDrawCalls,
     mappedGraphicsPreset: 'balanced',
   },
   battery_saver: {
     tier: 'battery_saver',
     label: 'Battery Saver',
-    maxDpr: 1.0,
-    shadowMapSize: 1024,
+    maxDpr: Math.min(1.0, PERF_BUDGET.mobile.maxDpr),
+    shadowMapSize: PERF_BUDGET.mobile.shadowMapSize as ShadowResolution,
     shadowsEnabled: false,
     contactShadowOnly: true,
     nearShadowOnly: true,
     cloudEnabled: false,
     cloudFboScale: 0.25,
     cloudRaySteps: 0,
-    planarReflections: false,
+    planarReflections: PERF_BUDGET.mobile.usePlanarSceneRerender,
     waterReflectionsMode: 'fast',
-    grassDensityScale: 0.2,
-    grassRadiusM: 26,
+    grassDensityScale: 0.18,
+    grassRadiusM: PERF_BUDGET.mobile.grassFadeStartM,
     bloomEnabled: false,
-    bloomHalfRes: true,
-    smaaEnabled: false,
+    bloomHalfRes: PERF_BUDGET.mobile.useHalfResBloom,
+    smaaEnabled: PERF_BUDGET.mobile.useSmaa,
     dofEnabled: false,
     postProcessBypass: true,
     targetDrawCalls: 55,
@@ -354,7 +355,9 @@ class DeviceProfileManager {
   }
 
   private computeEffectiveMaxDpr(hw: HardwareProfile, budget: TierBudget): number {
-    const hardCap = hw.isSmallScreenDprCap ? 1.5 : 2.0;
+    const isMobileBudget = budget.tier === 'mobile_balanced' || budget.tier === 'battery_saver';
+    const hardCap =
+      hw.isSmallScreenDprCap || isMobileBudget ? PERF_BUDGET.mobile.maxDpr : 1.75;
     return Math.min(hardCap, budget.maxDpr, Math.max(1.0, hw.nativeDpr));
   }
 
@@ -471,7 +474,9 @@ class DeviceProfileManager {
 
   public computeEffectiveDpr(userRenderScale = 1.0): number {
     const { hardware, budget, dynamicRenderScale } = this.snapshot;
-    const hardCap = hardware.isSmallScreenDprCap ? 1.5 : 2.0;
+    const isMobileBudget = budget.tier === 'mobile_balanced' || budget.tier === 'battery_saver';
+    const hardCap =
+      hardware.isSmallScreenDprCap || isMobileBudget ? PERF_BUDGET.mobile.maxDpr : 1.75;
     const baseDpr = Math.min(hardCap, budget.maxDpr, Math.max(1.0, hardware.nativeDpr));
     const scaled = baseDpr * dynamicRenderScale * Math.max(0.5, Math.min(2.0, userRenderScale));
     return Math.max(0.5, Math.min(hardCap, scaled));
@@ -479,7 +484,7 @@ class DeviceProfileManager {
 
   /**
    * Zero-allocation rolling 60-frame timing monitor + automatic resolution scaler.
-   * Steps down 0.1x (min 0.65x) after >20ms sustained for 3s; steps up 0.1x after <13ms sustained for 6s.
+   * Steps down 0.1x (min 0.65x) after >18ms sustained for 2.5s; steps up 0.1x after <13ms sustained for 6s.
    */
   public recordFrameTime(frameMs: number): number {
     const clampedMs = Math.max(1, Math.min(100, frameMs));
@@ -507,10 +512,10 @@ class DeviceProfileManager {
     const dtSec = clampedMs * 0.001;
     let scaleChanged = false;
 
-    if (avgMs > 20.0) {
+    if (avgMs > 18.0) {
       this.overBudgetSec += dtSec;
       this.underBudgetSec = 0;
-      if (this.overBudgetSec >= 3.0) {
+      if (this.overBudgetSec >= 2.5) {
         const nextScale = Math.max(0.65, Math.round((this.dynamicRenderScale - 0.1) * 100) / 100);
         if (nextScale !== this.dynamicRenderScale) {
           this.dynamicRenderScale = nextScale;

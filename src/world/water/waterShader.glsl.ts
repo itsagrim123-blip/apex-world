@@ -130,7 +130,7 @@ export const PHYSICAL_WATER_VERTEX_SHADER = /* glsl */ `
         : smoothstep(0.04, 0.52, rawDepth) * (1.0 - smoothstep(1.05, 1.9, rawDepth));
 
       float rNorm = clamp(aWaterMeta.w, 0.0, 1.0);
-      float estSpacing = 2400.0 * (0.032 + 0.28 * rNorm + 2.65 * pow(max(1e-4, rNorm), 2.2)) * (1.0 / 128.0);
+      float estSpacing = 2400.0 * (0.032 + 0.28 * rNorm + 2.65 * pow(max(1e-4, rNorm), 2.2)) * (1.0 / 80.0);
       float waveScale = uWaveScale * uWaterChoppiness;
 
       float horX = 0.0;
@@ -217,6 +217,8 @@ export const PHYSICAL_WATER_FRAGMENT_SHADER = /* glsl */ `
   uniform float uIsRiver;
   uniform float uIsPuddle;
   uniform vec2 uFlowDir;
+  uniform vec3 uCloudUnderColor;
+  uniform vec3 uCloudSilverColor;
 
   varying vec3 vLocalWorldPos;
   varying float vTerrainDelta;
@@ -260,6 +262,11 @@ export const PHYSICAL_WATER_FRAGMENT_SHADER = /* glsl */ `
 
   vec3 srgbLin(vec3 c) {
     return pow(max(c, vec3(1e-5)), vec3(2.2));
+  }
+
+  // Exact Floating-Origin invariant tiled UV preserving hardware mipmap derivatives
+  vec2 evalTiledUV(vec2 localXZ, vec2 worldOffXZ, float freq, vec2 scroll) {
+    return localXZ * freq + mod(worldOffXZ * freq, 1.0) - mod(scroll, 1.0);
   }
 
   // Exact GLSL mirror of AtmosphereHydroContract.ts sampleCloudCoverage()
@@ -331,6 +338,29 @@ export const PHYSICAL_WATER_FRAGMENT_SHADER = /* glsl */ `
     return D * ndotl;
   }
 
+  vec3 evalSkyCloudReflection(vec3 R, vec3 L, vec2 absXZ, float sunAtten) {
+    float reflY = clamp(R.y, 0.0, 1.0);
+    float opticalDepth = 1.0 / (reflY + 0.13);
+    float horizonMix = clamp(1.0 - exp(-opticalDepth * 0.28), 0.0, 1.0);
+    vec3 skyReflect = mix(uSkyZenithColor, uSkyHorizonColor, pow(horizonMix, 1.35));
+
+    // Solar / lunar forward Mie scatter + crisp horizon sun-path shimmer
+    float rDotL = max(0.0, dot(R, L));
+    float sunDayVis = sunAtten * (1.0 - uNightFactor * 0.72);
+    skyReflect += uSunColor * (pow(max(1e-4, rDotL), 16.0) * 0.28 + pow(max(1e-4, rDotL), 180.0) * 1.15) * sunDayVis;
+
+    // Reflected volumetric-style clouds calibrated to cool undersides & golden silver lining
+    float reflCloud = sampleReflectedCloud(absXZ, R);
+    vec3 cloudUnderside = mix(uCloudUnderColor, uSkyZenithColor * 0.65, 0.25) * mix(1.0, 0.30, uNightFactor);
+    vec3 cloudLitEdge = mix(uCloudSilverColor, uSunColor * 1.05, 0.40) * mix(1.0, 0.26, uNightFactor);
+    vec3 cloudReflColor = mix(cloudUnderside, cloudLitEdge, 0.38 + 0.52 * rDotL);
+    skyReflect = mix(skyReflect, cloudReflColor, reflCloud * 0.74);
+
+    // Grazing coastal / horizon bounce below R.y = 0
+    vec3 coastBounce = mix(uSkyHorizonColor * 0.34, uSkyZenithColor * 0.32, 0.55) * mix(1.0, 0.35, uNightFactor);
+    return mix(coastBounce, skyReflect, smoothstep(-0.10, 0.06, R.y));
+  }
+
   void sampleWakeField(vec2 localXZ, out float wakeH, out vec2 wakeGrad, out float wakeFade) {
     vec2 wakeUV = (localXZ - uPlayerPosition.xz) / 64.0 + 0.5;
     float inBounds =
@@ -357,8 +387,8 @@ export const PHYSICAL_WATER_FRAGMENT_SHADER = /* glsl */ `
   void main() {
     if (uWaterOpacity <= 0.01) discard;
 
-    vec2 absXZ = vLocalWorldPos.xz + uWorldOffset.xz;
-    vec2 wpMod = vLocalWorldPos.xz + mod(uWorldOffset.xz, 1024.0);
+    vec2 localXZ = vLocalWorldPos.xz;
+    vec2 absXZ = localXZ + uWorldOffset.xz;
     vec3 V = normalize(cameraPosition - vLocalWorldPos);
     vec3 L = normalize(uSunDirection);
 
@@ -389,11 +419,11 @@ export const PHYSICAL_WATER_FRAGMENT_SHADER = /* glsl */ `
       // Oblique capillary wind ripples + raindrop rings + interactive wake derivative
       vec2 windDir = normalize(uWindDirection + vec2(1e-5, 0.0));
       vec2 perpWind = vec2(-windDir.y, windDir.x);
-      vec2 uvA = wpMod * 0.125 - mod(normalize(windDir * 0.86 + perpWind * 0.4) * uTime * 0.055, 1.0);
-      vec2 uvB = wpMod * 0.25 - mod(normalize(windDir * 0.78 - perpWind * 0.52) * uTime * 0.078, 1.0);
+      vec2 uvA = evalTiledUV(localXZ, uWorldOffset.xz, 0.125, normalize(windDir * 0.86 + perpWind * 0.4) * uTime * 0.055);
+      vec2 uvB = evalTiledUV(localXZ, uWorldOffset.xz, 0.25, normalize(windDir * 0.78 - perpWind * 0.52) * uTime * 0.078);
       vec3 nA = texture2D(uCapillaryNormalA, uvA).xyz * 2.0 - 1.0;
       vec3 nB = texture2D(uCapillaryNormalB, uvB).xyz * 2.0 - 1.0;
-      vec2 rainGrad = raindropRippleGradient(wpMod * 1.15, uTime) * smoothstep(0.25, 0.9, uWetness) * 0.16;
+      vec2 rainGrad = raindropRippleGradient(absXZ * 1.15, uTime) * smoothstep(0.25, 0.9, uWetness) * 0.16;
 
       float distDamp = 1.0 / (1.0 + vViewDist * 0.008);
       vec2 capSlope = (nA.xy * 0.55 + nB.xy * 0.45) * (0.14 + uWindSpeed * 0.18) * distDamp + rainGrad;
@@ -411,18 +441,16 @@ export const PHYSICAL_WATER_FRAGMENT_SHADER = /* glsl */ `
       float omv2 = omv * omv;
       float fresnel = 0.02 + 0.98 * (omv2 * omv2 * omv);
 
-      vec3 skyRefl = mix(uSkyHorizonColor, uSkyZenithColor, pow(max(1e-4, clamp(R.y, 0.0, 1.0)), 0.52));
-      float cloudRefl = sampleReflectedCloud(absXZ, R);
-      vec3 cloudTint = mix(uSkyZenithColor * 0.48, uSkyHorizonColor * 0.88 + uSunColor * 0.16, 0.45 * (1.0 - uNightFactor));
-      skyRefl = mix(skyRefl, cloudTint, cloudRefl * 0.65);
-
       float cloudShadow = sampleCloudCoverageGLSL(absXZ, L);
+      float sunAttenPuddle = 1.0 - cloudShadow * 0.78;
+      vec3 skyRefl = evalSkyCloudReflection(R, L, absXZ, sunAttenPuddle);
+
       float specVis = (1.0 - cloudShadow * 0.82) * mix(1.0, 0.42, uNightFactor);
       float spec = evalGgxSpecular(N, V, L, 0.045) * 0.52 * specVis;
       vec3 specCol = uSunColor * spec;
 
       // Subtle wake tire foam spray along steep puddle V-wakes
-      vec4 foamTex = texture2D(uSurfFoamMap, wpMod * 0.390625 - mod(windDir * uTime * 0.03, 1.0));
+      vec4 foamTex = texture2D(uSurfFoamMap, evalTiledUV(localXZ, uWorldOffset.xz, 0.390625, windDir * uTime * 0.03));
       float wakeFoam = smoothstep(0.18, 0.72, wakeEnergy) * (0.45 + 0.55 * foamTex.r);
       vec3 foamCol = srgbLin(vec3(0.88, 0.93, 0.97)) * (0.38 + 0.62 * max(0.0, dot(N, L))) * mix(1.0, 0.25, uNightFactor);
 
@@ -471,14 +499,14 @@ export const PHYSICAL_WATER_FRAGMENT_SHADER = /* glsl */ `
     vec2 mainFlow = (uIsRiver > 0.5) ? normalize(uFlowDir + vec2(1e-5, 0.0)) : windDir;
     vec2 perpFlow = vec2(-mainFlow.y, mainFlow.x);
 
-    // 2 oblique scrolling capillary normal maps (exact 1024m modular periodicity)
+    // 2 oblique scrolling capillary normal maps (exact uWorldOffset-invariant tiling)
     float flowRate = (uIsRiver > 0.5) ? 0.095 : (0.028 + uWindSpeed * 0.036);
     vec2 dirA = normalize(mainFlow * 0.85 + perpFlow * 0.44);
     vec2 dirB = normalize(mainFlow * 0.78 - perpFlow * 0.54);
 
-    vec2 uvA = wpMod * 0.0625 - mod(dirA * uTime * flowRate, 1.0);
-    vec2 uvB = wpMod * 0.125 - mod(dirB * uTime * (flowRate * 1.28), 1.0) + vec2(0.37, 0.61);
-    vec2 uvFine = wpMod * 0.25 - mod(dirA * uTime * (flowRate * 1.55), 1.0) + vec2(0.19, 0.83);
+    vec2 uvA = evalTiledUV(localXZ, uWorldOffset.xz, 0.0625, dirA * uTime * flowRate);
+    vec2 uvB = evalTiledUV(localXZ, uWorldOffset.xz, 0.125, dirB * uTime * (flowRate * 1.28)) + vec2(0.37, 0.61);
+    vec2 uvFine = evalTiledUV(localXZ, uWorldOffset.xz, 0.25, dirA * uTime * (flowRate * 1.55)) + vec2(0.19, 0.83);
 
     vec3 nA = texture2D(uCapillaryNormalA, uvA).xyz * 2.0 - 1.0;
     vec3 nB = texture2D(uCapillaryNormalB, uvB).xyz * 2.0 - 1.0;
@@ -490,7 +518,7 @@ export const PHYSICAL_WATER_FRAGMENT_SHADER = /* glsl */ `
 
     vec2 capSlope = (nA.xy * 0.52 + nB.xy * 0.48 + nFine.xy * 0.22 * nearDetailFade) * capStrength;
     if (uWetness > 0.15) {
-      capSlope += raindropRippleGradient(wpMod * 0.95, uTime) * smoothstep(0.15, 0.95, uWetness) * 0.12 * nearDetailFade;
+      capSlope += raindropRippleGradient(absXZ * 0.95, uTime) * smoothstep(0.15, 0.95, uWetness) * 0.12 * nearDetailFade;
     }
 
     vec3 N = normalize(
@@ -522,11 +550,12 @@ export const PHYSICAL_WATER_FRAGMENT_SHADER = /* glsl */ `
     // Snell-refracted seafloor coordinates scaled by water depth
     vec3 refractedRay = refract(-V, N, 0.75); // 1.0 / 1.333
     float refractOffsetScale = clamp(colDepth / max(0.28, -refractedRay.y), 0.0, 2.4);
-    vec2 refractedXZ = wpMod + refractedRay.xz * refractOffsetScale;
+    vec2 refractOffset = refractedRay.xz * refractOffsetScale;
+    vec2 refractedAbsXZ = absXZ + refractOffset;
 
     // Underwater rocky/sandy seabed sediment tint
-    float bedMacro = wFbm3(refractedXZ * 0.048);
-    float bedRipple = sin(refractedXZ.x * 1.3 + bedMacro * 3.8) * 0.5 + 0.5;
+    float bedMacro = wFbm3(refractedAbsXZ * 0.048);
+    float bedRipple = sin(refractedAbsXZ.x * 1.3 + bedMacro * 3.8) * 0.5 + 0.5;
     vec3 sandBed = mix(srgbLin(vec3(0.62, 0.54, 0.40)), srgbLin(vec3(0.78, 0.69, 0.52)), bedMacro * 0.7 + bedRipple * 0.3);
     vec3 rockBed = mix(srgbLin(vec3(0.20, 0.22, 0.21)), srgbLin(vec3(0.32, 0.30, 0.26)), bedMacro);
     float rockRatio = (uIsRiver > 0.5)
@@ -539,8 +568,9 @@ export const PHYSICAL_WATER_FRAGMENT_SHADER = /* glsl */ `
     float causticMask = (1.0 - smoothstep(1.8, 5.5, colDepth)) * smoothstep(0.01, 0.14, colDepth);
     if (causticMask > 0.005) {
       vec2 sunProj = L.xz / max(0.25, abs(L.y)) * min(colDepth * 0.42, 2.2);
-      vec2 cUv1 = (refractedXZ + sunProj) * 0.0625 + mod(vec2(0.031, 0.019) * uTime, 1.0);
-      vec2 cUv2 = (refractedXZ + sunProj) * 0.078125 - mod(vec2(0.023, -0.028) * uTime, 1.0) + vec2(0.41, 0.23);
+      vec2 cLocal = localXZ + refractOffset + sunProj;
+      vec2 cUv1 = evalTiledUV(cLocal, uWorldOffset.xz, 0.0625, -vec2(0.031, 0.019) * uTime);
+      vec2 cUv2 = evalTiledUV(cLocal, uWorldOffset.xz, 0.078125, vec2(0.023, -0.028) * uTime) + vec2(0.41, 0.23);
       float cA = texture2D(uCausticsMap, cUv1).r;
       float cB = texture2D(uCausticsMap, cUv2).g;
       float causticPattern = pow(max(1e-4, min(cA, cB) * 1.45 + cA * cB * 0.9), 1.45);
@@ -571,27 +601,11 @@ export const PHYSICAL_WATER_FRAGMENT_SHADER = /* glsl */ `
     vec3 volumeLit = volumeColor * (waterAmbient + waterDiffuse + vec3(0.28) * dayScale) + sssGlow;
     vec3 refractedInterior = mix(volumeLit, seabedLit, beerTransmittance);
 
-    // Schlick Fresnel (F0 = 0.02) + sky/cloud/coastal reflections
+    // Schlick Fresnel (F0 = 0.02) + sky/cloud/coastal reflections (no PlanarReflectionPass needed)
     float omv = 1.0 - ndotv;
     float omv2 = omv * omv;
     float fresnel = 0.02 + 0.98 * (omv2 * omv2 * omv);
-    float reflY = clamp(R.y, 0.0, 1.0);
-    vec3 skyReflect = mix(uSkyHorizonColor, uSkyZenithColor, pow(max(1e-4, reflY), 0.52));
-
-    // Solar/lunar forward Mie scatter in reflection
-    float rDotL = max(0.0, dot(R, L));
-    skyReflect += uSunColor * (pow(max(1e-4, rDotL), 14.0) * 0.26 * sunAtten * (1.0 - uNightFactor * 0.65));
-
-    // Moving overhead cloud reflection modulation
-    float reflCloud = sampleReflectedCloud(absXZ, R);
-    vec3 cloudUnderside = mix(uSkyZenithColor * 0.45, uFogColor * 0.72, 0.42);
-    vec3 cloudLitEdge = mix(uSkyHorizonColor * 0.85, uSunColor * 1.08, 0.55) * mix(1.0, 0.28, uNightFactor);
-    vec3 cloudReflColor = mix(cloudUnderside, cloudLitEdge, 0.42 + 0.45 * clamp(dot(R, L), 0.0, 1.0));
-    skyReflect = mix(skyReflect, cloudReflColor, reflCloud * 0.72);
-
-    // Subtle coastal cliff/horizon ambient bounce near low reflection grazing angles
-    vec3 coastBounce = mix(uFogColor, srgbLin(vec3(0.14, 0.16, 0.15)), 0.35 * (1.0 - uNightFactor));
-    skyReflect = mix(coastBounce, skyReflect, smoothstep(-0.08, 0.08, R.y));
+    vec3 skyReflect = evalSkyCloudReflection(R, L, absXZ, sunAtten);
 
     // Crisp micro-facet sun/moon glitter sparkles on wave crests
     vec3 glitterN = normalize(
@@ -601,8 +615,8 @@ export const PHYSICAL_WATER_FRAGMENT_SHADER = /* glsl */ `
       vec3(-wakeGrad.x, 0.0, -wakeGrad.y) * 0.85
     );
     float crestSparkleBoost = 1.0 + vCrestFold * 0.75;
-    float tightGlitter = evalGgxSpecular(glitterN, V, L, 0.028) * 0.22 * crestSparkleBoost;
-    float broadSun = evalGgxSpecular(N, V, L, 0.095) * 0.32;
+    float tightGlitter = evalGgxSpecular(glitterN, V, L, 0.022) * 0.24 * crestSparkleBoost;
+    float broadSun = evalGgxSpecular(N, V, L, 0.09) * 0.34;
     vec3 specGlitter = uSunColor * (tightGlitter + broadSun) * sunAtten * mix(1.0, 0.46, uNightFactor);
 
     vec3 surfaceCol = mix(refractedInterior, skyReflect, clamp(fresnel, 0.02, 0.98)) + specGlitter;
@@ -610,8 +624,8 @@ export const PHYSICAL_WATER_FRAGMENT_SHADER = /* glsl */ `
     // -------------------------------------------------------------------------
     // 3. CELLULAR WHITE-WATER SURF FOAM, JACOBIAN WHITECAPS & WET-SAND SWASH
     // -------------------------------------------------------------------------
-    vec2 foamUV1 = wpMod * 0.09765625 - mod(dirA * uTime * (flowRate * 0.7), 1.0);
-    vec2 foamUV2 = wpMod * 0.1953125 + mod(dirB * uTime * (flowRate * 0.55), 1.0) + vec2(0.29, 0.67);
+    vec2 foamUV1 = evalTiledUV(localXZ, uWorldOffset.xz, 0.09765625, dirA * uTime * (flowRate * 0.7));
+    vec2 foamUV2 = evalTiledUV(localXZ, uWorldOffset.xz, 0.1953125, -dirB * uTime * (flowRate * 0.55)) + vec2(0.29, 0.67);
     vec4 foamTexA = texture2D(uSurfFoamMap, foamUV1);
     vec4 foamTexB = texture2D(uSurfFoamMap, foamUV2);
     float bubbles = foamTexA.r * 0.6 + foamTexB.r * 0.4;
@@ -626,7 +640,7 @@ export const PHYSICAL_WATER_FRAGMENT_SHADER = /* glsl */ `
 
     // B) Shallow breaking surf lines (depth < 1.8m)
     if (colDepth < 1.85 && vTerrainDelta < 0.35) {
-      float surfPulse = 0.5 + 0.5 * sin(colDepth * 4.4 - uTime * 2.5 + wFbm3(wpMod * 0.08) * 3.4);
+      float surfPulse = 0.5 + 0.5 * sin(colDepth * 4.4 - uTime * 2.5 + wFbm3(absXZ * 0.08) * 3.4);
       float breakerLine = smoothstep(1.85, 0.25, colDepth) * smoothstep(0.42, 0.88, surfPulse);
       float contactTurbulence = smoothstep(0.55, 0.02, colDepth);
       float shoreTexture = mix(laceWeb, bubbles, contactTurbulence * 0.65 + breakerLine * 0.35);
@@ -635,7 +649,7 @@ export const PHYSICAL_WATER_FRAGMENT_SHADER = /* glsl */ `
 
     // C) Canyon river whitewater rapids
     if (uIsRiver > 0.5) {
-      float rapidCell = wFbm3(wpMod * 0.16 - mainFlow * uTime * 2.1);
+      float rapidCell = wFbm3(absXZ * 0.16 - mainFlow * uTime * 2.1);
       float shallowRapid = smoothstep(1.6, 0.12, colDepth);
       float rapidFoam = smoothstep(0.52, 0.84, rapidCell + shallowRapid * 0.32) * (0.45 + 0.55 * bubbles);
       foamMask = max(foamMask, rapidFoam * 0.85);

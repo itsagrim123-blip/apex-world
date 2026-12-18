@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { VEHICLE_AXIS_GROUND_RULE } from '../../core/PerfAndLookSpec';
 import {
   CANNON_DEMO_REFERENCE_PARAMS,
   type VehicleTelemetry,
@@ -18,6 +19,7 @@ import type {
   SupercarWheelRigHandle,
 } from '../../vehicle/SupercarBuilder';
 import { VfxManager } from '../../vehicle/VfxManager';
+import type { CustomWheelCornerRig } from './CarMeshFixer';
 import {
   clampCamberDeg,
   clampRideHeightOffset,
@@ -135,6 +137,7 @@ export class CannonCarVisualSync {
   private readonly steeringPivot: THREE.Object3D | null;
   private cachedCustomModel: THREE.Group | null = null;
   private customModelMinY: number | null = null;
+  private customCornerRigs: CustomWheelCornerRig[] = [];
   private readonly customSteeringNodes: CustomSteeringNode[] = [];
   private readonly customWheelNodes: CustomWheelNode[] = [];
 
@@ -220,8 +223,8 @@ export class CannonCarVisualSync {
       wetness: 0,
       inTunnel: false,
       wheels: this.wheelsTuple,
-      frontWheelRadius: CANNON_DEMO_REFERENCE_PARAMS.supercarFrontRadiusM,
-      rearWheelRadius: CANNON_DEMO_REFERENCE_PARAMS.supercarRearRadiusM,
+      frontWheelRadius: VEHICLE_AXIS_GROUND_RULE.frontWheelRadiusM,
+      rearWheelRadius: VEHICLE_AXIS_GROUND_RULE.rearWheelRadiusM,
     };
 
     this.simUpdateParams = {
@@ -309,6 +312,7 @@ export class CannonCarVisualSync {
       if (this.cachedCustomModel !== null) {
         this.cachedCustomModel = null;
         this.customModelMinY = null;
+        this.customCornerRigs = [];
         this.customSteeringNodes.length = 0;
         this.customWheelNodes.length = 0;
       }
@@ -333,10 +337,16 @@ export class CannonCarVisualSync {
 
     this.cachedCustomModel = found;
     this.customModelMinY = null;
+    this.customCornerRigs = [];
     this.customSteeringNodes.length = 0;
     this.customWheelNodes.length = 0;
 
     if (!found) return;
+
+    const cornerRigs = found.userData?.wheelCornerRigs as CustomWheelCornerRig[] | undefined;
+    if (Array.isArray(cornerRigs) && cornerRigs.length > 0) {
+      this.customCornerRigs = cornerRigs;
+    }
 
     // Measure custom GLB bounds once in chassisGroup local space for exact road flushness
     const savedPosY = this.supercar.chassisGroup.position.y;
@@ -357,6 +367,7 @@ export class CannonCarVisualSync {
           baseQuat: obj.quaternion.clone(),
         });
       } else if (
+        this.customCornerRigs.length === 0 &&
         obj !== found &&
         RE_WHEEL_NODE.test(obj.name) &&
         !RE_NON_WHEEL_NODE.test(obj.name)
@@ -384,27 +395,31 @@ export class CannonCarVisualSync {
       this.tmpBox.union(this.tmpBoxItem);
     });
 
-    if (!this.tmpBox.isEmpty() && Number.isFinite(this.tmpBox.min.y)) {
+    if (typeof found.userData?.groundMinY === 'number' && Number.isFinite(found.userData.groundMinY)) {
+      this.customModelMinY = found.userData.groundMinY as number;
+    } else if (!this.tmpBox.isEmpty() && Number.isFinite(this.tmpBox.min.y)) {
       this.customModelMinY = this.tmpBox.min.y;
     }
 
-    wheelCandidates.forEach((node) => {
-      this.tmpBoxItem.setFromObject(node);
-      if (this.tmpBoxItem.isEmpty()) return;
-      this.tmpBoxItem.getCenter(this.tmpVecA);
-      this.supercar.chassisGroup.worldToLocal(this.tmpVecA);
-      const nLower = node.name.toLowerCase();
-      const isFront =
-        /fl|fr|front/i.test(nLower) ? true : /rl|rr|rear|back/i.test(nLower) ? false : this.tmpVecA.z < 0;
-      const isLeft =
-        /fl|rl|left|_l\b/i.test(nLower) ? true : /fr|rr|right|_r\b/i.test(nLower) ? false : this.tmpVecA.x < 0;
-      this.customWheelNodes.push({
-        node,
-        isFront,
-        isLeft,
-        baseQuat: node.quaternion.clone(),
+    if (this.customCornerRigs.length === 0) {
+      wheelCandidates.forEach((node) => {
+        this.tmpBoxItem.setFromObject(node);
+        if (this.tmpBoxItem.isEmpty()) return;
+        this.tmpBoxItem.getCenter(this.tmpVecA);
+        this.supercar.chassisGroup.worldToLocal(this.tmpVecA);
+        const nLower = node.name.toLowerCase();
+        const isFront =
+          /fl|fr|front/i.test(nLower) ? true : /rl|rr|rear|back/i.test(nLower) ? false : this.tmpVecA.z < 0;
+        const isLeft =
+          /fl|rl|left|_l\b/i.test(nLower) ? true : /fr|rr|right|_r\b/i.test(nLower) ? false : this.tmpVecA.x < 0;
+        this.customWheelNodes.push({
+          node,
+          isFront,
+          isLeft,
+          baseQuat: node.quaternion.clone(),
+        });
       });
-    });
+    }
 
     this.supercar.chassisGroup.position.y = savedPosY;
     this.supercar.chassisGroup.rotation.x = savedRotX;
@@ -790,7 +805,51 @@ export class CannonCarVisualSync {
     // 7. Apply chassis ride height & custom GLB ground compensation without fender clipping
     if (this.cachedCustomModel && this.customModelMinY !== null) {
       const customFlushY = NOMINAL_TIRE_BOTTOM_LOCAL_Y - this.customModelMinY;
-      this.supercar.chassisGroup.position.y = customFlushY + clampedRideHeight * 0.5;
+      let chassisTargetY = customFlushY + clampedRideHeight * 0.5;
+      const sinRx = Math.sin(this.supercar.chassisGroup.rotation.x);
+      const sinRz = Math.sin(this.supercar.chassisGroup.rotation.z);
+
+      if (this.customCornerRigs.length > 0) {
+        const MAX_UPPER_FENDER_CLEARANCE = 0.048;
+        let requiredChassisLiftY = 0;
+        for (let i = 0; i < this.customCornerRigs.length; i++) {
+          const cr = this.customCornerRigs[i];
+          const wIdx = cr.isFront ? (cr.isLeft ? 0 : 1) : cr.isLeft ? 2 : 3;
+          const wt = this.wheelsTuple[wIdx];
+          const physRig = wheelRigs[wIdx];
+          const targetBottomInRootY = wt.hubOffsetY - physRig.radius;
+          const chassisDrivenBottomY = chassisTargetY - cr.basePos.z * sinRx + cr.basePos.x * sinRz;
+          const neededDeltaY = targetBottomInRootY - chassisDrivenBottomY;
+          if (neededDeltaY > MAX_UPPER_FENDER_CLEARANCE) {
+            requiredChassisLiftY = Math.max(requiredChassisLiftY, neededDeltaY - MAX_UPPER_FENDER_CLEARANCE);
+          }
+        }
+        chassisTargetY += requiredChassisLiftY;
+        this.supercar.chassisGroup.position.y = chassisTargetY;
+
+        for (let i = 0; i < this.customCornerRigs.length; i++) {
+          const cr = this.customCornerRigs[i];
+          const wIdx = cr.isFront ? (cr.isLeft ? 0 : 1) : cr.isLeft ? 2 : 3;
+          const wt = this.wheelsTuple[wIdx];
+          const physRig = wheelRigs[wIdx];
+          const targetBottomInRootY = wt.hubOffsetY - physRig.radius;
+          const chassisDrivenBottomY = chassisTargetY - cr.basePos.z * sinRx + cr.basePos.x * sinRz;
+          const wheelOffsetY = THREE.MathUtils.clamp(
+            targetBottomInRootY - chassisDrivenBottomY,
+            -0.055,
+            MAX_UPPER_FENDER_CLEARANCE
+          );
+          const sideSign = cr.isLeft ? -1 : 1;
+
+          cr.steerPivot.position.y = cr.basePos.y + wheelOffsetY;
+          cr.steerPivot.rotation.y = cr.isFront ? -this.tmpWheelSteerRad[wIdx] : 0;
+          cr.camberPivot.rotation.z = sideSign * camberMagRad;
+          cr.camberPivot.position.y = this.tmpCamberLiftY[wIdx];
+          cr.spinPivot.rotation.x = this.tmpWheelSpinRad[wIdx];
+        }
+      } else {
+        this.supercar.chassisGroup.position.y = chassisTargetY;
+      }
     } else {
       this.supercar.chassisGroup.position.y = Math.max(clampedRideHeight, minSafeChassisY);
     }

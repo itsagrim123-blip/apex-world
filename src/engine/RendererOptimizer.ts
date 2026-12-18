@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { LOOK_SPEC, PERF_BUDGET } from '../core/PerfAndLookSpec';
 import {
   deviceProfileManager,
   type DeviceProfileSnapshot,
@@ -174,7 +175,10 @@ export class RendererOptimizer {
       Math.round(_sizeVec.y || (typeof window !== 'undefined' ? window.innerHeight : 720))
     );
 
-    this.paused = typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false;
+    this.paused =
+      typeof document !== 'undefined'
+        ? document.hidden || document.visibilityState === 'hidden'
+        : false;
     this.visibilityHandler = this.handleVisibilityChange.bind(this);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.visibilityHandler);
@@ -269,7 +273,11 @@ export class RendererOptimizer {
 
   private computeTargetDpr(snapshot: DeviceProfileSnapshot): number {
     const { hardware, budget, dynamicRenderScale } = snapshot;
-    const hardCap = hardware.isSmallScreenDprCap ? 1.5 : 2.0;
+    const isMobile =
+      hardware.isSmallScreenDprCap ||
+      budget.tier === 'mobile_balanced' ||
+      budget.tier === 'battery_saver';
+    const hardCap = isMobile ? PERF_BUDGET.mobile.maxDpr : 1.75;
 
     if (budget.tier === 'battery_saver') {
       // Strictly cap Battery Saver at 1.0 DPR (scaling down cleanly if dynamic scaler engages).
@@ -296,7 +304,8 @@ export class RendererOptimizer {
   private updateShadowLight(
     light: THREE.Light,
     shadowsEnabled: boolean,
-    mapSize: number
+    mapSize: number,
+    frustumHalf: number
   ): void {
     const shadow = (light as THREE.DirectionalLight | THREE.SpotLight).shadow;
     if (!shadow) return;
@@ -316,11 +325,29 @@ export class RendererOptimizer {
         shadow.map = null;
       }
     }
+
+    if ((light as THREE.DirectionalLight).isDirectionalLight) {
+      shadow.bias = LOOK_SPEC.shadows.bias;
+      shadow.normalBias = LOOK_SPEC.shadows.normalBias;
+      const cam = shadow.camera as THREE.OrthographicCamera;
+      if (cam && cam.isOrthographicCamera) {
+        cam.left = -frustumHalf;
+        cam.right = frustumHalf;
+        cam.top = frustumHalf;
+        cam.bottom = -frustumHalf;
+        cam.near = LOOK_SPEC.shadows.near;
+        cam.far = LOOK_SPEC.shadows.far;
+        cam.updateProjectionMatrix();
+      }
+    }
   }
 
   private applyShadowBudget(budget: TierBudget): void {
+    const isMobile = budget.tier === 'mobile_balanced' || budget.tier === 'battery_saver';
+    const platformBudget = isMobile ? PERF_BUDGET.mobile : PERF_BUDGET.desktop;
     const shadowsEnabled = budget.shadowsEnabled;
-    const mapSize = budget.shadowMapSize;
+    const mapSize = Math.min(budget.shadowMapSize, platformBudget.shadowMapSize);
+    const frustumHalf = platformBudget.shadowFrustumHalfM;
 
     if (
       this.appliedShadowsEnabled === shadowsEnabled &&
@@ -337,11 +364,11 @@ export class RendererOptimizer {
     this.renderer.shadowMap.autoUpdate = shadowsEnabled;
 
     if (this.sunLight) {
-      this.updateShadowLight(this.sunLight, shadowsEnabled, mapSize);
+      this.updateShadowLight(this.sunLight, shadowsEnabled, mapSize, frustumHalf);
     } else {
       this.scene.traverse((obj) => {
         if ((obj as THREE.Light).isLight && obj.castShadow) {
-          this.updateShadowLight(obj as THREE.Light, shadowsEnabled, mapSize);
+          this.updateShadowLight(obj as THREE.Light, shadowsEnabled, mapSize, frustumHalf);
         }
       });
     }

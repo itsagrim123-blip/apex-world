@@ -12,12 +12,16 @@ import {
 } from '../WorldQuery';
 import type { TerrainTextureSet } from '../terrain/TerrainTextures';
 import type { BlenderAssetRegistry } from '../../engine/assets/BlenderAssetRegistry';
+import { PERF_BUDGET, normalizeMaterialTextureSpaces } from '../../core/PerfAndLookSpec';
 
-const BAND_LENGTH_M = 160;
-const AHEAD_M = 560;
-const BEHIND_M = 200;
-const DISPOSE_BEHIND_M = 250;
-const MAX_INSTANCES_PER_ARCHETYPE = 320;
+const BAND_LENGTH_M = 120;
+const AHEAD_M = 200;
+const BEHIND_M = 70;
+const DISPOSE_BEHIND_M = 160;
+const MAX_INSTANCES_PER_ARCHETYPE = 140;
+const FAR_LOD_DIST_M = 58;
+const SHADOW_CUTOFF_M = PERF_BUDGET.desktop.treeShadowMaxDistanceM;
+const FRUSTUM_MIN_COS = 0.34;
 
 type GeologyArchetypeId =
   | 'sandstone_slab'
@@ -82,10 +86,11 @@ function mulberry32(seed: number): () => number {
  */
 function createBoulderGeometry(
   style: 'sandstone' | 'coastal' | 'alpine' | 'river',
-  seed: number
+  seed: number,
+  detail = 2
 ): THREE.BufferGeometry {
   const rand = mulberry32(seed);
-  const raw = new THREE.IcosahedronGeometry(1, 3);
+  const raw = new THREE.IcosahedronGeometry(1, detail);
   const rawPos = raw.getAttribute('position') as THREE.BufferAttribute;
 
   // Weld coincident subdivided icosahedron vertices so normals smooth across every seam
@@ -334,11 +339,13 @@ export class GeologySystem {
   public readonly container = new THREE.Group();
 
   private readonly geometries: Record<GeologyArchetypeId, THREE.BufferGeometry>;
+  private readonly lodGeometries: Record<GeologyArchetypeId, THREE.BufferGeometry>;
   private readonly materials: Record<GeologyArchetypeId, THREE.MeshStandardMaterial>;
   private readonly meshes: Record<GeologyArchetypeId, THREE.InstancedMesh>;
+  private readonly lodMeshes: Record<GeologyArchetypeId, THREE.InstancedMesh>;
   private readonly bands = new Map<number, GeologyBandCache>();
 
-  private lastBandRangeKey = '';
+  private lastCullKey = '';
   private activeBoulders = 0;
   private activeLogs = 0;
 
@@ -348,17 +355,45 @@ export class GeologySystem {
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpScale = new THREE.Vector3();
   private readonly tmpColor = new THREE.Color();
+  private readonly tmpCamDir = new THREE.Vector3(0, 0, -1);
+  private readonly tmpCamRoad: WorldRoadSample = {
+    absZ: 0,
+    splineS: 0,
+    pos: new THREE.Vector3(),
+    tangent: new THREE.Vector3(0, 0, -1),
+    right: new THREE.Vector3(1, 0, 0),
+    normal: new THREE.Vector3(0, 1, 0),
+    bankAngleRad: 0,
+    asphaltWidth: 14.0,
+    halfAsphaltWidth: 7.0,
+    shoulderWidth: 2.2,
+    vergeWidth: 1.8,
+    isBridge: false,
+    isTunnel: false,
+    bridgeGorgeDepth: 0,
+    tunnelBlend: 0,
+  };
 
   constructor(textures: TerrainTextureSet) {
     this.container.name = 'GeologySystem';
 
     this.geometries = {
-      sandstone_slab: createBoulderGeometry('sandstone', 107),
-      granite_coastal: createBoulderGeometry('coastal', 223),
-      alpine_talus: createBoulderGeometry('alpine', 337),
-      river_cobble: createBoulderGeometry('river', 449),
-      coastal_sea_stack: createBoulderGeometry('coastal', 557),
+      sandstone_slab: createBoulderGeometry('sandstone', 107, 2),
+      granite_coastal: createBoulderGeometry('coastal', 223, 2),
+      alpine_talus: createBoulderGeometry('alpine', 337, 2),
+      river_cobble: createBoulderGeometry('river', 449, 2),
+      coastal_sea_stack: createBoulderGeometry('coastal', 557, 2),
       mossy_log: createFallenMossyLogGeometry(),
+    };
+
+    const mossyLogLod = createFallenMossyLogGeometry();
+    this.lodGeometries = {
+      sandstone_slab: createBoulderGeometry('sandstone', 107, 1),
+      granite_coastal: createBoulderGeometry('coastal', 223, 1),
+      alpine_talus: createBoulderGeometry('alpine', 337, 1),
+      river_cobble: createBoulderGeometry('river', 449, 1),
+      coastal_sea_stack: createBoulderGeometry('coastal', 557, 1),
+      mossy_log: mossyLogLod,
     };
 
     this.materials = {
@@ -413,32 +448,54 @@ export class GeologySystem {
 
     const initTint = new THREE.Color(1, 1, 1);
     const meshes = {} as Record<GeologyArchetypeId, THREE.InstancedMesh>;
+    const lodMeshes = {} as Record<GeologyArchetypeId, THREE.InstancedMesh>;
     for (const id of ARCHETYPE_IDS) {
+      normalizeMaterialTextureSpaces(this.materials[id]);
       const im = new THREE.InstancedMesh(
         this.geometries[id],
         this.materials[id],
         MAX_INSTANCES_PER_ARCHETYPE
       );
       im.count = 0;
-      im.castShadow = true;
+      im.castShadow = id !== 'mossy_log';
       im.receiveShadow = true;
       im.frustumCulled = false;
       im.setColorAt(0, initTint);
       if (im.instanceColor) im.instanceColor.setUsage(THREE.DynamicDrawUsage);
       this.container.add(im);
       meshes[id] = im;
+
+      const lodIm = new THREE.InstancedMesh(
+        this.lodGeometries[id],
+        this.materials[id],
+        MAX_INSTANCES_PER_ARCHETYPE
+      );
+      lodIm.count = 0;
+      lodIm.castShadow = false;
+      lodIm.receiveShadow = true;
+      lodIm.frustumCulled = false;
+      lodIm.setColorAt(0, initTint);
+      if (lodIm.instanceColor) lodIm.instanceColor.setUsage(THREE.DynamicDrawUsage);
+      this.container.add(lodIm);
+      lodMeshes[id] = lodIm;
     }
     this.meshes = meshes;
+    this.lodMeshes = lodMeshes;
   }
 
   public update(cameraPos: THREE.Vector3, quality: GraphicsPreset = 'high'): void {
     const worldOffset = WorldEnvironmentState.uniforms.uWorldOffset.value;
+    const camAbsX = cameraPos.x + worldOffset.x;
     const camAbsZ = cameraPos.z + worldOffset.z;
+    const isMobile = quality === 'performance' || quality === 'balanced';
+    const maxDistM = isMobile ? 115 : 185;
+    const aheadDist = isMobile ? 120 : AHEAD_M;
+    const behindDist = isMobile ? 55 : BEHIND_M;
 
-    const minBand = Math.floor((camAbsZ - AHEAD_M) / BAND_LENGTH_M);
-    const maxBand = Math.floor((camAbsZ + BEHIND_M) / BAND_LENGTH_M);
+    const minBand = Math.floor((camAbsZ - aheadDist) / BAND_LENGTH_M);
+    const maxBand = Math.floor((camAbsZ + behindDist) / BAND_LENGTH_M);
 
-    // Dispose cached bands > 250m behind camera
+    // Dispose cached bands > 160m behind camera
     for (const [idx, band] of this.bands.entries()) {
       const distBehind = band.minAbsZ - camAbsZ;
       if (distBehind > DISPOSE_BEHIND_M || idx < minBand - 2) {
@@ -446,11 +503,23 @@ export class GeologySystem {
       }
     }
 
-    const rangeKey = `${minBand}|${maxBand}|${quality}`;
-    if (rangeKey === this.lastBandRangeKey) return;
-    this.lastBandRangeKey = rangeKey;
+    const qZ = Math.round(camAbsZ / 6);
+    const cullKey = `${minBand}|${maxBand}|${qZ}|${quality}`;
+    if (cullKey === this.lastCullKey) return;
+    this.lastCullKey = cullKey;
 
-    const counts: Record<GeologyArchetypeId, number> = {
+    const camRoad = getRoadSampleAtZ(camAbsZ, this.tmpCamRoad);
+    this.tmpCamDir.copy(camRoad.tangent).normalize();
+
+    const nearCounts: Record<GeologyArchetypeId, number> = {
+      sandstone_slab: 0,
+      granite_coastal: 0,
+      alpine_talus: 0,
+      river_cobble: 0,
+      coastal_sea_stack: 0,
+      mossy_log: 0,
+    };
+    const lodCounts: Record<GeologyArchetypeId, number> = {
       sandstone_slab: 0,
       granite_coastal: 0,
       alpine_talus: 0,
@@ -460,7 +529,8 @@ export class GeologySystem {
     };
 
     const keepFactor =
-      quality === 'ultra' ? 1.0 : quality === 'high' ? 0.85 : quality === 'balanced' ? 0.65 : 0.42;
+      quality === 'ultra' ? 0.88 : quality === 'high' ? 0.72 : quality === 'balanced' ? 0.52 : 0.34;
+    const maxDistSq = maxDistM * maxDistM;
 
     for (let b = minBand; b <= maxBand; b++) {
       let cache = this.bands.get(b);
@@ -472,10 +542,23 @@ export class GeologySystem {
       for (let i = 0; i < cache.records.length; i++) {
         if (keepFactor < 1.0 && ((i * 2654435761) >>> 0) / 4294967295 > keepFactor) continue;
         const rec = cache.records[i];
-        const idx = counts[rec.archetype];
+        const dx = rec.absX - camAbsX;
+        const dz = rec.absZ - camAbsZ;
+        const distSq = dx * dx + dz * dz;
+        if (distSq > maxDistSq) continue;
+
+        const dist = Math.sqrt(distSq);
+        if (dist > 28) {
+          const fwdDot = dx * this.tmpCamDir.x + dz * this.tmpCamDir.z;
+          if (fwdDot < dist * FRUSTUM_MIN_COS - 8) continue;
+        }
+
+        const useNearHero = !isMobile && dist <= FAR_LOD_DIST_M;
+        const targetMap = useNearHero ? nearCounts : lodCounts;
+        const idx = targetMap[rec.archetype];
         if (idx >= MAX_INSTANCES_PER_ARCHETYPE) continue;
 
-        const im = this.meshes[rec.archetype];
+        const im = useNearHero ? this.meshes[rec.archetype] : this.lodMeshes[rec.archetype];
         this.tmpPos.set(rec.absX - worldOffset.x, rec.y, rec.absZ - worldOffset.z);
         this.tmpEuler.set(rec.rx, rec.ry, rec.rz);
         this.tmpQuat.setFromEuler(this.tmpEuler);
@@ -485,23 +568,34 @@ export class GeologySystem {
 
         this.tmpColor.setRGB(rec.tintR, rec.tintG, rec.tintB);
         im.setColorAt(idx, this.tmpColor);
-        counts[rec.archetype]++;
+        targetMap[rec.archetype]++;
       }
     }
 
     let totalBoulders = 0;
     for (const id of ARCHETYPE_IDS) {
       const im = this.meshes[id];
-      im.count = counts[id];
+      im.count = nearCounts[id];
+      im.visible = im.count > 0;
+      im.castShadow = !isMobile && SHADOW_CUTOFF_M > 0 && id !== 'mossy_log' && im.count > 0;
       if (im.count > 0) {
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
       }
-      if (id !== 'mossy_log') totalBoulders += counts[id];
+
+      const lodIm = this.lodMeshes[id];
+      lodIm.count = lodCounts[id];
+      lodIm.visible = lodIm.count > 0;
+      if (lodIm.count > 0) {
+        lodIm.instanceMatrix.needsUpdate = true;
+        if (lodIm.instanceColor) lodIm.instanceColor.needsUpdate = true;
+      }
+
+      if (id !== 'mossy_log') totalBoulders += nearCounts[id] + lodCounts[id];
     }
 
     this.activeBoulders = totalBoulders;
-    this.activeLogs = counts.mossy_log;
+    this.activeLogs = nearCounts.mossy_log + lodCounts.mossy_log;
   }
 
   private generateBand(bandIdx: number): GeologyBandCache {
@@ -589,7 +683,7 @@ export class GeologySystem {
         records.push({
           archetype,
           absX,
-          y: ts.height - 0.65 * stackScale,
+          y: ts.height - 0.15 * stackScale,
           absZ,
           rx: (r2 - 0.5) * 0.06,
           ry: r3 * Math.PI * 2,
@@ -604,7 +698,7 @@ export class GeologySystem {
         continue;
       }
 
-      // Broad angular outcrops (low profile, heavily grounded into terrain)
+      // Broad angular outcrops (low profile, ~42% sunk below surface so hillsides never expose undersides)
       const baseR =
         archetype === 'river_cobble'
           ? 0.38 + r5 * 0.48
@@ -616,8 +710,7 @@ export class GeologySystem {
       const sy = baseR * (0.48 + r4 * 0.28);
       const sz = baseR * (0.94 + r1 * 0.44);
 
-      // Embed 42% below surface so broad outcrops look heavy and naturally rooted
-      const embedCenterY = ts.height + 0.16 * sy;
+      const embedCenterY = ts.height + 0.04 * sy;
       const shade = 0.84 + r4 * 0.28;
 
       records.push({
@@ -642,24 +735,26 @@ export class GeologySystem {
 
   public onOriginShift(shift: THREE.Vector3): void {
     for (const id of ARCHETYPE_IDS) {
-      const im = this.meshes[id];
-      if (im.count === 0) continue;
-      const arr = im.instanceMatrix.array as Float32Array;
-      for (let i = 0; i < im.count; i++) {
-        const off = i * 16;
-        arr[off + 12] -= shift.x;
-        arr[off + 13] -= shift.y;
-        arr[off + 14] -= shift.z;
+      for (const im of [this.meshes[id], this.lodMeshes[id]]) {
+        if (im.count === 0) continue;
+        const arr = im.instanceMatrix.array as Float32Array;
+        for (let i = 0; i < im.count; i++) {
+          const off = i * 16;
+          arr[off + 12] -= shift.x;
+          arr[off + 13] -= shift.y;
+          arr[off + 14] -= shift.z;
+        }
+        im.instanceMatrix.needsUpdate = true;
       }
-      im.instanceMatrix.needsUpdate = true;
     }
   }
 
   public reset(): void {
     this.bands.clear();
-    this.lastBandRangeKey = '';
+    this.lastCullKey = '';
     for (const id of ARCHETYPE_IDS) {
       this.meshes[id].count = 0;
+      this.lodMeshes[id].count = 0;
     }
     this.activeBoulders = 0;
     this.activeLogs = 0;
@@ -674,6 +769,7 @@ export class GeologySystem {
     let dc = 0;
     for (const id of ARCHETYPE_IDS) {
       if (this.meshes[id].count > 0) dc++;
+      if (this.lodMeshes[id].count > 0) dc++;
     }
     return {
       boulderInstances: this.activeBoulders,
@@ -684,18 +780,30 @@ export class GeologySystem {
   }
 
   public upgradeWithBlenderAssets(registry: BlenderAssetRegistry): void {
-    const normalizeRock = (geo: THREE.BufferGeometry, targetDiam: number | null) => {
+    const normalizeRock = (
+      geo: THREE.BufferGeometry,
+      assetName: string,
+      targetDiam: number | null
+    ) => {
       geo.computeBoundingBox();
       const bb = geo.boundingBox;
       if (!bb) return;
+      const entry = registry.getEntry(assetName);
       const size = new THREE.Vector3();
       const center = new THREE.Vector3();
       bb.getSize(size);
       bb.getCenter(center);
+
+      // Preserve ground-hugging pivot: anchor bottom around -0.45*height (or originGroundOffset ratio)
+      const groundEmbedRatio = entry && entry.originGroundOffset > 0.1 ? 0.35 : 0.48;
+      const yShift = entry && entry.originGroundOffset > 0.1
+        ? -(bb.min.y + size.y * groundEmbedRatio)
+        : -center.y;
+
+      geo.translate(-center.x, yShift, -center.z);
       if (targetDiam !== null) {
         const maxAxis = Math.max(size.x, size.y, size.z, 0.001);
         const s = targetDiam / maxAxis;
-        geo.translate(-center.x, -center.y, -center.z);
         geo.scale(s, s, s);
       }
       geo.computeBoundingBox();
@@ -713,13 +821,17 @@ export class GeologySystem {
     for (const item of mapping) {
       const merged = registry.extractMultiMaterialMerged(item.asset);
       if (!merged) continue;
-      normalizeRock(merged.geometry, item.targetDiam);
+      normalizeRock(merged.geometry, item.asset, item.targetDiam);
+      for (const m of merged.materials) {
+        normalizeMaterialTextureSpaces(m);
+      }
       const im = this.meshes[item.id];
       const oldGeo = this.geometries[item.id];
       this.geometries[item.id] = merged.geometry;
       im.geometry = merged.geometry;
       im.material =
         merged.materials.length === 1 ? merged.materials[0] : merged.materials;
+      this.lodMeshes[item.id].material = im.material;
       oldGeo.dispose();
     }
   }
@@ -729,6 +841,7 @@ export class GeologySystem {
     this.container.removeFromParent();
     for (const id of ARCHETYPE_IDS) {
       this.geometries[id].dispose();
+      this.lodGeometries[id].dispose();
       const m = this.meshes[id].material;
       if (Array.isArray(m)) {
         for (const mat of m) mat.dispose();
@@ -739,6 +852,7 @@ export class GeologySystem {
         this.materials[id].dispose();
       }
       this.meshes[id].dispose();
+      this.lodMeshes[id].dispose();
     }
   }
 }

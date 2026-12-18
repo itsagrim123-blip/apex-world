@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { PERF_BUDGET, normalizeMaterialTextureSpaces } from '../../core/PerfAndLookSpec';
 import { BlenderAssetRegistry } from '../../engine/assets/BlenderAssetRegistry';
 import type { MinimapTrafficDot } from '../../types/sim';
 import type { RoadSample, RoadSpline } from '../RoadSpline';
@@ -11,8 +12,12 @@ import {
   PASSENGER_PAINT_PALETTE,
   type TrafficMaterialBundle,
 } from './TrafficMaterials';
-import { fixTrafficFleetModels } from './TrafficMeshFixer';
-import { TrafficVisualController } from './TrafficVisualController';
+import { fixTrafficFleetModels, repolishNPCSpecAfterUpgrade } from './TrafficMeshFixer';
+import {
+  TrafficVisualController,
+  type TrafficLodTier,
+  type TrafficVehicleRenderInput,
+} from './TrafficVisualController';
 import { buildPassengerFleetModels } from './models/PassengerFleet';
 import { buildCommercialFleetModels } from './models/CommercialFleet';
 import type { TrafficObstacleInput } from '../../physics/CannonRoadColliders';
@@ -58,6 +63,36 @@ interface NPCCar {
   knockTimer: number;
 }
 
+interface VisualCandidate {
+  carIndex: number;
+  distSq: number;
+  lateralVelMs: number;
+  inTunnel: boolean;
+  lightsOn: boolean;
+  isFlashing: boolean;
+}
+
+const SUB_MESH_MAX_DIST_SQ = 75 * 75;
+const FRUSTUM_MIN_COS = 0.36;
+
+function ensureGeometryVertexColor(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
+  const pos = geo.getAttribute('position');
+  if (!pos) return geo;
+  const count = pos.count;
+  const existing = geo.getAttribute('color');
+  const col = new THREE.Color(hex);
+  if (!existing || existing.count !== count) {
+    const arr = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      arr[i * 3] = col.r;
+      arr[i * 3 + 1] = col.g;
+      arr[i * 3 + 2] = col.b;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  }
+  return geo;
+}
+
 const FLEET_CLASS_MIX: readonly NPCVehicleClassId[] = [
   'sports_fastback',
   'retro_coupe',
@@ -97,7 +132,6 @@ export class NPCTrafficSystem {
   private readonly cars: NPCCar[] = [];
   private simClockSec = 0;
   private mobileMode = false;
-  private mobileVisualCount = 0;
 
   public setMobileMode(mobile: boolean): void {
     this.mobileMode = mobile;
@@ -127,9 +161,64 @@ export class NPCTrafficSystem {
   private readonly tmpCarVel = new THREE.Vector3();
   private readonly tmpRelVel = new THREE.Vector3();
   private readonly tmpYAxis = new THREE.Vector3(0, 1, 0);
+  private readonly tmpCamOrigin = new THREE.Vector3();
+  private readonly tmpToCar = new THREE.Vector3();
+
+  // Pre-allocated zero-allocation frame pools
+  private readonly obstacleSnapshotPool: Array<{
+    s: number;
+    laneD: number;
+    speedMs: number;
+    direction: 1 | -1;
+  }> = [];
+  private readonly nearMissPool: Array<{ speedKmh: number; pan: number }> = Array.from(
+    { length: 8 },
+    () => ({ speedKmh: 0, pan: 0 })
+  );
+  private readonly nearMissEventsOut: Array<{ speedKmh: number; pan: number }> = [];
+  private readonly minimapDotPool: MinimapTrafficDot[] = Array.from({ length: 64 }, () => ({
+    x: 0,
+    y: 0,
+    oncoming: false,
+  }));
+  private readonly minimapDotsOut: MinimapTrafficDot[] = [];
+  private readonly collisionOffsetTmp = new THREE.Vector3();
+  private readonly collisionVelDeltaTmp = new THREE.Vector3();
+  private readonly stepResultOut: TrafficStepResult;
+  private readonly visualCandidates: VisualCandidate[] = [];
+  private readonly renderInputTmp: TrafficVehicleRenderInput = {
+    vehicleId: 0,
+    classId: 'sports_fastback',
+    paintColor: 0xffffff,
+    worldPos: new THREE.Vector3(),
+    roadQuat: new THREE.Quaternion(),
+    wheelSpin: 0,
+    accelMs2: 0,
+    speedMs: 0,
+    lateralVelMs: 0,
+    lightsOn: false,
+    braking: false,
+    flash: false,
+    blinkOn: false,
+    signalSide: 0,
+    hazard: false,
+    inTunnel: false,
+    distSq: 0,
+    lodTier: 'near',
+    allowShadow: false,
+  };
 
   constructor(count = 28) {
     this.container.name = 'npcTrafficSystem';
+
+    this.stepResultOut = {
+      nearMissEvents: this.nearMissEventsOut,
+      slipstreamStrength: 0,
+      collisionImpulse: 0,
+      collisionOffset: this.collisionOffsetTmp,
+      collisionVelDelta: this.collisionVelDeltaTmp,
+      minimapDots: this.minimapDotsOut,
+    };
 
     this.materials = createTrafficMaterialBundle();
     const passenger = buildPassengerFleetModels();
@@ -141,8 +230,8 @@ export class NPCTrafficSystem {
     fixTrafficFleetModels(this.models);
 
     this.visuals = new TrafficVisualController(this.models, this.materials, {
-      maxVehiclesPerClass: 16,
-      maxTotalVehicles: Math.max(36, count + 8),
+      maxVehiclesPerClass: 18,
+      maxTotalVehicles: Math.max(PERF_BUDGET.desktop.npcMaxTotalActive, count + 8),
     });
     this.container.add(this.visuals.container);
 
@@ -194,6 +283,21 @@ export class NPCTrafficSystem {
         knockSpinY: 0,
         knockTimer: 0,
       });
+
+      this.obstacleSnapshotPool.push({
+        s: 65 + i * 21,
+        laneD: direction * (laneIndex === 0 ? 1.85 : 5.05),
+        speedMs: baseCruise,
+        direction,
+      });
+      this.visualCandidates.push({
+        carIndex: i,
+        distSq: 0,
+        lateralVelMs: 0,
+        inTunnel: false,
+        lightsOn: false,
+        isFlashing: false,
+      });
     }
   }
 
@@ -231,12 +335,15 @@ export class NPCTrafficSystem {
   }
 
   public getObstacles(): Array<{ s: number; laneD: number; speedMs: number; direction: 1 | -1 }> {
-    return this.cars.map((car) => ({
-      s: car.s,
-      laneD: car.laneD,
-      speedMs: car.speedMs,
-      direction: car.direction,
-    }));
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
+      const slot = this.obstacleSnapshotPool[i];
+      slot.s = car.s;
+      slot.laneD = car.laneD;
+      slot.speedMs = car.speedMs;
+      slot.direction = car.direction;
+    }
+    return this.obstacleSnapshotPool;
   }
 
   /**
@@ -374,14 +481,21 @@ export class NPCTrafficSystem {
 
     const blink15HzOn = Math.floor(this.simClockSec * 3.0) % 2 === 0;
     this.visuals.beginFrame(safeDt, nightFactor, wetness);
-    this.mobileVisualCount = 0;
 
-    const nearMissEvents: Array<{ speedKmh: number; pan: number }> = [];
+    this.nearMissEventsOut.length = 0;
+    this.minimapDotsOut.length = 0;
+    let nearMissCount = 0;
+    let minimapCount = 0;
     let slipstreamStrength = 0;
     let collisionImpulse = 0;
-    const collisionOffset = new THREE.Vector3();
-    const collisionVelDelta = new THREE.Vector3();
-    const minimapDots: MinimapTrafficDot[] = [];
+    this.collisionOffsetTmp.set(0, 0, 0);
+    this.collisionVelDeltaTmp.set(0, 0, 0);
+
+    const budget = this.mobileMode ? PERF_BUDGET.mobile : PERF_BUDGET.desktop;
+    const maxVisualRangeM = this.mobileMode ? 240 : 380;
+    const maxVisualRangeSq = maxVisualRangeM * maxVisualRangeM;
+    this.tmpCamOrigin.copy(playerPos).addScaledVector(playerForward, -8.0);
+    let candidateCount = 0;
 
     const minS = Math.max(spline.getMinS() + 12, playerS - 110);
     const maxS = Math.min(spline.getMaxS() - 28, playerS + 520);
@@ -542,14 +656,14 @@ export class NPCTrafficSystem {
       this.tmpRel.subVectors(playerPos, car.worldPos);
       const distSq = this.tmpRel.x * this.tmpRel.x + this.tmpRel.z * this.tmpRel.z;
 
-      if (distSq < 240 * 240) {
+      if (distSq < 240 * 240 && minimapCount < this.minimapDotPool.length) {
         const localRight = -this.tmpRel.dot(playerRight);
         const localFwd = -this.tmpRel.dot(playerForward);
-        minimapDots.push({
-          x: THREE.MathUtils.clamp(localRight / 140, -1, 1),
-          y: THREE.MathUtils.clamp(localFwd / 220, -1, 1),
-          oncoming: car.direction === -1,
-        });
+        const dot = this.minimapDotPool[minimapCount++];
+        dot.x = THREE.MathUtils.clamp(localRight / 140, -1, 1);
+        dot.y = THREE.MathUtils.clamp(localFwd / 220, -1, 1);
+        dot.oncoming = car.direction === -1;
+        this.minimapDotsOut.push(dot);
       }
 
       const relAlongCarFwd = this.tmpRel.dot(this.tmpFwd);
@@ -566,7 +680,7 @@ export class NPCTrafficSystem {
           this.tmpPushDir.copy(this.tmpFwd).multiplyScalar(relAlongCarFwd >= 0 ? 1 : -1);
         }
         const overlap = Math.min(penX, penZ);
-        collisionOffset.addScaledVector(this.tmpPushDir, overlap);
+        this.collisionOffsetTmp.addScaledVector(this.tmpPushDir, overlap);
 
         this.tmpCarVel.copy(this.tmpFwd).multiplyScalar(car.speedMs);
         this.tmpRelVel.subVectors(playerVel, this.tmpCarVel);
@@ -576,7 +690,7 @@ export class NPCTrafficSystem {
             car.classId === 'semi_trailer' ? 0.92 : car.classId === 'box_truck' ? 0.82 : 0.72;
           const impulse = -vn * massRatio;
           collisionImpulse = Math.max(collisionImpulse, impulse);
-          collisionVelDelta.addScaledVector(this.tmpPushDir, impulse * 1.15);
+          this.collisionVelDeltaTmp.addScaledVector(this.tmpPushDir, impulse * 1.15);
 
           const npcKnockFactor =
             car.classId === 'semi_trailer' ? 0.25 : car.classId === 'box_truck' ? 0.6 : 1.35;
@@ -598,7 +712,12 @@ export class NPCTrafficSystem {
         ) {
           car.nearMissedCooldown = 4.0;
           const pan = THREE.MathUtils.clamp(-this.tmpRel.dot(playerRight) / 3.5, -1, 1);
-          nearMissEvents.push({ speedKmh: playerSpeedMs * 3.6, pan });
+          if (nearMissCount < this.nearMissPool.length) {
+            const nm = this.nearMissPool[nearMissCount++];
+            nm.speedKmh = playerSpeedMs * 3.6;
+            nm.pan = pan;
+            this.nearMissEventsOut.push(nm);
+          }
           car.avoidOffset = (relAlongCarRight >= 0 ? -1 : 1) * 0.36;
           car.avoidTimer = 1.6;
           car.flashTimer = 0.55;
@@ -627,56 +746,94 @@ export class NPCTrafficSystem {
         }
       }
 
-      // 3. Submit to Instanced High-Detail TrafficVisualController
-      const lightsOn = nightFactor > 0.24 || this.sampleTmp.isTunnel || wetness > 0.2;
-      const isFlashing = car.flashTimer > 0 && Math.floor(car.flashTimer * 12) % 2 === 0;
+      // 3. Frustum dot/cone check + distance budget gathering (zero per-frame allocations)
       const camDistSq = playerPos.distanceToSquared(car.worldPos);
-
-      if (this.mobileMode) {
-        // Keep up to 7 closest vehicles within [-45m, +220m] on mobile for <65 total world draw calls
-        const relS = car.s - playerS;
-        if (
-          this.mobileVisualCount >= 7 ||
-          relS < -45 ||
-          relS > 220 ||
-          camDistSq > 230 * 230
-        ) {
-          continue;
-        }
-        this.mobileVisualCount++;
+      if (camDistSq > maxVisualRangeSq) {
+        continue;
       }
 
-      this.visuals.pushVehicle({
-        vehicleId: car.id,
-        classId: car.classId,
-        paintColor: car.paintColor,
-        worldPos: car.worldPos,
-        roadQuat: car.roadQuat,
-        wheelSpin: car.wheelSpin,
-        accelMs2: car.accelMs2,
-        speedMs: car.speedMs,
-        lateralVelMs: lateralVelRight,
-        lightsOn,
-        braking: car.isBraking,
-        flash: isFlashing,
-        blinkOn: blink15HzOn,
-        signalSide: car.signalSide,
-        hazard: car.hazardTimer > 0,
-        inTunnel: this.sampleTmp.isTunnel,
-        distSq: camDistSq,
-      });
+      const boundR = car.spec.halfLength + 1.5;
+      const nearBubbleSq = (boundR + 18) * (boundR + 18);
+      if (camDistSq > nearBubbleSq) {
+        this.tmpToCar.subVectors(car.worldPos, this.tmpCamOrigin);
+        const fwdDist = this.tmpToCar.dot(playerForward);
+        if (fwdDist < -boundR) {
+          continue;
+        }
+        const toCarLen = this.tmpToCar.length();
+        if (fwdDist < toCarLen * FRUSTUM_MIN_COS - boundR) {
+          continue;
+        }
+      }
+
+      const cand = this.visualCandidates[candidateCount++];
+      cand.carIndex = i;
+      cand.distSq = camDistSq;
+      cand.lateralVelMs = lateralVelRight;
+      cand.inTunnel = this.sampleTmp.isTunnel;
+      cand.lightsOn = nightFactor > 0.24 || this.sampleTmp.isTunnel || wetness > 0.2;
+      cand.isFlashing = car.flashTimer > 0 && Math.floor(car.flashTimer * 12) % 2 === 0;
+    }
+
+    // In-place insertion sort of visible candidates by distance (<= 28 items, zero allocations)
+    for (let a = 1; a < candidateCount; a++) {
+      const key = this.visualCandidates[a];
+      const keyDist = key.distSq;
+      let b = a - 1;
+      while (b >= 0 && this.visualCandidates[b].distSq > keyDist) {
+        this.visualCandidates[b + 1] = this.visualCandidates[b];
+        b--;
+      }
+      this.visualCandidates[b + 1] = key;
+    }
+
+    // Enforce PERF_BUDGET counts: npcMaxFullDetail within npcFullDetailRadiusM, and npcMaxTotalActive
+    const activeLimit = Math.min(candidateCount, budget.npcMaxTotalActive);
+    const fullDetailRadiusSq = budget.npcFullDetailRadiusM * budget.npcFullDetailRadiusM;
+    const shadowMaxRadiusSq = budget.npcShadowMaxRadiusM * budget.npcShadowMaxRadiusM;
+    const rInput = this.renderInputTmp;
+
+    for (let k = 0; k < activeLimit; k++) {
+      const cand = this.visualCandidates[k];
+      const car = this.cars[cand.carIndex];
+      let lodTier: TrafficLodTier;
+      let allowShadow = false;
+
+      if (k < budget.npcMaxFullDetail && cand.distSq <= fullDetailRadiusSq) {
+        lodTier = cand.distSq <= SUB_MESH_MAX_DIST_SQ ? 'near' : 'mid';
+        allowShadow = budget.npcShadowMaxRadiusM > 0 && cand.distSq <= shadowMaxRadiusSq;
+      } else {
+        lodTier = 'proxy';
+      }
+
+      rInput.vehicleId = car.id;
+      rInput.classId = car.classId;
+      rInput.paintColor = car.paintColor;
+      rInput.worldPos = car.worldPos;
+      rInput.roadQuat = car.roadQuat;
+      rInput.wheelSpin = car.wheelSpin;
+      rInput.accelMs2 = car.accelMs2;
+      rInput.speedMs = car.speedMs;
+      rInput.lateralVelMs = cand.lateralVelMs;
+      rInput.lightsOn = cand.lightsOn;
+      rInput.braking = car.isBraking;
+      rInput.flash = cand.isFlashing;
+      rInput.blinkOn = blink15HzOn;
+      rInput.signalSide = car.signalSide;
+      rInput.hazard = car.hazardTimer > 0;
+      rInput.inTunnel = cand.inTunnel;
+      rInput.distSq = cand.distSq;
+      rInput.lodTier = lodTier;
+      rInput.allowShadow = allowShadow;
+
+      this.visuals.pushVehicle(rInput);
     }
 
     this.visuals.commitFrame();
 
-    return {
-      nearMissEvents,
-      slipstreamStrength,
-      collisionImpulse,
-      collisionOffset,
-      collisionVelDelta,
-      minimapDots,
-    };
+    this.stepResultOut.slipstreamStrength = slipstreamStrength;
+    this.stepResultOut.collisionImpulse = collisionImpulse;
+    return this.stepResultOut;
   }
 
   public upgradeWithBlenderAssets(registry: BlenderAssetRegistry): void {
@@ -716,12 +873,37 @@ export class NPCTrafficSystem {
       return mergeGeometries(list, false) ?? list[0];
     };
 
+    const mergeColoredTrim = (
+      parts: Array<{ geo: THREE.BufferGeometry | null | undefined; colorHex: number }>
+    ): THREE.BufferGeometry => {
+      const list: THREE.BufferGeometry[] = [];
+      for (let i = 0; i < parts.length; i++) {
+        const g = parts[i].geo;
+        if (g && g.getAttribute('position')?.count) {
+          list.push(ensureGeometryVertexColor(g, parts[i].colorHex));
+        }
+      }
+      if (list.length === 0) return makeEmptyGeo();
+      if (list.length === 1) return list[0];
+      const merged = mergeGeometries(list, false);
+      if (merged) {
+        for (let i = 0; i < list.length; i++) list[i].dispose();
+        return merged;
+      }
+      return list[0];
+    };
+
     const applySingleVehicle = (cid: Exclude<NPCVehicleClassId, 'semi_trailer'>, assetName: string) => {
       const tpl = registry.getTrafficTemplate(assetName);
       if (!tpl) return;
       const spec = this.models[cid];
+      const { entry } = tpl;
+      const groundShiftY = Math.abs(entry.originGroundOffset ?? 0) > 1e-5 ? -entry.originGroundOffset : 0;
+
       const paint = registry.extractPart(assetName, /^Paint_Body$/i);
-      const trim = registry.extractPart(assetName, /^(Trim_Dark|Wheelwell_Liners|Interior_Cabin)$/i);
+      const trimDark = registry.extractPart(assetName, /^Trim_Dark$/i);
+      const wheelwells = registry.extractPart(assetName, /^Wheelwell_Liners$/i);
+      const interior = registry.extractPart(assetName, /^Interior_Cabin$/i);
       const glass = registry.extractPart(assetName, /^Glass_Windows$/i);
       const chrome = registry.extractPart(assetName, /^Trim_Chrome$/i);
       const lens = registry.extractPart(assetName, /^(Headlight_Glass|Taillight_Glass)$/i);
@@ -729,18 +911,30 @@ export class NPCTrafficSystem {
       const dot = registry.extractPart(assetName, /^DOT_Conspicuity$/i);
 
       if (paint) {
+        if (groundShiftY !== 0) paint.geometry.translate(0, groundShiftY, 0);
         spec.bodyPaintGeo.dispose();
         spec.bodyPaintGeo = paint.geometry;
       }
-      if (trim) {
+      const mergedTrim = mergeColoredTrim([
+        { geo: trimDark?.geometry, colorHex: 0x1e2127 },
+        { geo: wheelwells?.geometry, colorHex: 0x0d0f13 },
+        { geo: interior?.geometry, colorHex: 0x191c22 },
+      ]);
+      if (mergedTrim.getAttribute('position')?.count) {
+        if (groundShiftY !== 0) mergedTrim.translate(0, groundShiftY, 0);
         spec.trimMatGeo.dispose();
-        spec.trimMatGeo = trim.geometry;
+        spec.trimMatGeo = mergedTrim;
+      } else {
+        mergedTrim.dispose();
       }
       if (glass) {
+        if (groundShiftY !== 0) glass.geometry.translate(0, groundShiftY, 0);
         spec.glassGeo.dispose();
         spec.glassGeo = glass.geometry;
       }
       if (chrome) {
+        if (groundShiftY !== 0) chrome.geometry.translate(0, groundShiftY, 0);
+        ensureGeometryVertexColor(chrome.geometry, 0xd8dee8);
         spec.chromeGeo.dispose();
         spec.chromeGeo = chrome.geometry;
       } else {
@@ -748,16 +942,16 @@ export class NPCTrafficSystem {
         spec.chromeGeo = makeEmptyGeo();
       }
       if (lens) {
+        if (groundShiftY !== 0) lens.geometry.translate(0, groundShiftY, 0);
         spec.lensCoverGeo.dispose();
         spec.lensCoverGeo = lens.geometry;
       }
 
-      const { entry } = tpl;
       spec.halfWidth = entry.dimensionsMeters.width * 0.5;
       spec.halfLength = entry.dimensionsMeters.length * 0.5;
       spec.height = entry.dimensionsMeters.height;
       spec.shadowWidth = entry.dimensionsMeters.width * 1.06;
-      spec.shadowLength = entry.dimensionsMeters.length * 1.05;
+      spec.shadowLength = entry.dimensionsMeters.length * 1.04;
 
       const wCenters = entry.anchors.wheelCenters;
       const wr = entry.anchors.wheelRadius ?? spec.meanWheelRadius;
@@ -770,7 +964,7 @@ export class NPCTrafficSystem {
           const isLeft = kl.includes('l');
           wList.push({
             x: pt[0],
-            y: pt[1],
+            y: wr,
             z: pt[2],
             radius: wr,
             width: cid === 'box_truck' && !isFront ? 0.40 : 0.25,
@@ -785,7 +979,7 @@ export class NPCTrafficSystem {
       if (entry.anchors.headlights && entry.anchors.headlights.length >= 2) {
         spec.headlightProjectors = entry.anchors.headlights.slice(0, 2).map((h) => ({
           x: h[0],
-          y: h[1],
+          y: h[1] + groundShiftY,
           z: h[2],
           w: 0.22,
           h: 0.08,
@@ -794,7 +988,7 @@ export class NPCTrafficSystem {
       if (entry.anchors.taillights && entry.anchors.taillights.length >= 2) {
         spec.taillightBlades = entry.anchors.taillights.slice(0, 2).map((t) => ({
           x: t[0],
-          y: t[1],
+          y: t[1] + groundShiftY,
           z: t[2],
           w: 0.30,
           h: 0.08,
@@ -802,9 +996,19 @@ export class NPCTrafficSystem {
         }));
       }
 
-      const extras: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material }> = [];
-      if (cargo) extras.push(cargo);
-      if (dot) extras.push(dot);
+      repolishNPCSpecAfterUpgrade(spec);
+
+      const extras: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material; castShadow?: boolean }> = [];
+      if (cargo) {
+        if (groundShiftY !== 0) cargo.geometry.translate(0, groundShiftY, 0);
+        normalizeMaterialTextureSpaces(cargo.material);
+        extras.push({ ...cargo, castShadow: true });
+      }
+      if (dot) {
+        if (groundShiftY !== 0) dot.geometry.translate(0, groundShiftY, 0);
+        normalizeMaterialTextureSpaces(dot.material);
+        extras.push({ ...dot, castShadow: false });
+      }
       this.visuals.refreshClassFromSpec(cid, extras);
     };
 
@@ -819,18 +1023,24 @@ export class NPCTrafficSystem {
     const trailerTpl = registry.getTrafficTemplate('npc-semi-trailer');
     if (tractorTpl && trailerTpl) {
       const spec = this.models.semi_trailer;
+      const trGroundShiftY =
+        Math.abs(tractorTpl.entry.originGroundOffset ?? 0) > 1e-5 ? -tractorTpl.entry.originGroundOffset : 0;
+      const tlGroundShiftY =
+        Math.abs(trailerTpl.entry.originGroundOffset ?? 0) > 1e-5 ? -trailerTpl.entry.originGroundOffset : 0;
       const fw = (tractorTpl.entry.anchors.extra?.fifthWheel as [number, number, number] | undefined) ?? [0, 1.11, 2.25];
       const kp = (trailerTpl.entry.anchors.extra?.kingpin as [number, number, number] | undefined) ?? [0, 1.24, -5.75];
       // Place tractor + hitched trailer centered around combined length
       const trailerShiftRel = new THREE.Vector3(fw[0] - kp[0], 0, fw[2] - kp[2]);
       const rigOffsetZ = -trailerShiftRel.z * 0.45;
-      const trOff = new THREE.Vector3(0, 0, rigOffsetZ);
-      const tlOff = new THREE.Vector3(trailerShiftRel.x, 0, trailerShiftRel.z + rigOffsetZ);
+      const trOff = new THREE.Vector3(0, trGroundShiftY, rigOffsetZ);
+      const tlOff = new THREE.Vector3(trailerShiftRel.x, tlGroundShiftY, trailerShiftRel.z + rigOffsetZ);
 
       const tPaint = registry.extractPart('npc-semi-tractor', /^Paint_Body$/i);
       const lPaint = registry.extractPart('npc-semi-trailer', /^Paint_Body$/i);
-      const tTrim = registry.extractPart('npc-semi-tractor', /^(Trim_Dark|Wheelwell_Liners|Interior_Cabin)$/i);
-      const lTrim = registry.extractPart('npc-semi-trailer', /^Trim_Dark$/i);
+      const tTrimDark = registry.extractPart('npc-semi-tractor', /^Trim_Dark$/i);
+      const tWheelwells = registry.extractPart('npc-semi-tractor', /^Wheelwell_Liners$/i);
+      const tInterior = registry.extractPart('npc-semi-tractor', /^Interior_Cabin$/i);
+      const lTrimDark = registry.extractPart('npc-semi-trailer', /^Trim_Dark$/i);
       const tGlass = registry.extractPart('npc-semi-tractor', /^Glass_Windows$/i);
       const tChrome = registry.extractPart('npc-semi-tractor', /^Trim_Chrome$/i);
       const lChrome = registry.extractPart('npc-semi-trailer', /^Trim_Chrome$/i);
@@ -842,7 +1052,17 @@ export class NPCTrafficSystem {
       spec.bodyPaintGeo.dispose();
       spec.bodyPaintGeo = mPaint;
 
-      const mTrim = mergePair(tTrim?.geometry ?? null, lTrim?.geometry ?? null, trailerShiftRel);
+      const tTrimCombined = mergeColoredTrim([
+        { geo: tTrimDark?.geometry, colorHex: 0x1e2127 },
+        { geo: tWheelwells?.geometry, colorHex: 0x0d0f13 },
+        { geo: tInterior?.geometry, colorHex: 0x191c22 },
+      ]);
+      const lTrimColored = lTrimDark ? ensureGeometryVertexColor(lTrimDark.geometry, 0x1e2127) : null;
+      const mTrim = mergePair(
+        tTrimCombined.getAttribute('position')?.count ? tTrimCombined : null,
+        lTrimColored,
+        trailerShiftRel
+      );
       mTrim.translate(trOff.x, trOff.y, trOff.z);
       spec.trimMatGeo.dispose();
       spec.trimMatGeo = mTrim;
@@ -855,6 +1075,7 @@ export class NPCTrafficSystem {
 
       const mChrome = mergePair(tChrome?.geometry ?? null, lChrome?.geometry ?? null, trailerShiftRel);
       mChrome.translate(trOff.x, trOff.y, trOff.z);
+      ensureGeometryVertexColor(mChrome, 0xd8dee8);
       spec.chromeGeo.dispose();
       spec.chromeGeo = mChrome;
 
@@ -871,7 +1092,7 @@ export class NPCTrafficSystem {
         const kl = k.toLowerCase();
         wList.push({
           x: pt[0] + trOff.x,
-          y: pt[1],
+          y: wr,
           z: pt[2] + trOff.z,
           radius: wr,
           width: kl.startsWith('f') ? 0.30 : 0.45,
@@ -881,13 +1102,14 @@ export class NPCTrafficSystem {
           caliperColorHex: 0x334155,
         });
       }
+      const trailerWr = trailerTpl.entry.anchors.wheelRadius ?? wr;
       for (const [k, pt] of Object.entries(trailerTpl.entry.anchors.wheelCenters ?? {})) {
         const kl = k.toLowerCase();
         wList.push({
           x: pt[0] + tlOff.x,
-          y: pt[1],
+          y: trailerWr,
           z: pt[2] + tlOff.z,
-          radius: wr,
+          radius: trailerWr,
           width: 0.45,
           isFront: false,
           isLeft: kl.includes('l'),
@@ -900,7 +1122,7 @@ export class NPCTrafficSystem {
       if (tractorTpl.entry.anchors.headlights && tractorTpl.entry.anchors.headlights.length >= 2) {
         spec.headlightProjectors = tractorTpl.entry.anchors.headlights.slice(0, 2).map((h) => ({
           x: h[0] + trOff.x,
-          y: h[1],
+          y: h[1] + trGroundShiftY,
           z: h[2] + trOff.z,
           w: 0.24,
           h: 0.14,
@@ -909,7 +1131,7 @@ export class NPCTrafficSystem {
       if (trailerTpl.entry.anchors.taillights && trailerTpl.entry.anchors.taillights.length >= 2) {
         spec.taillightBlades = trailerTpl.entry.anchors.taillights.slice(0, 2).map((t) => ({
           x: t[0] + tlOff.x,
-          y: t[1],
+          y: t[1] + tlGroundShiftY,
           z: t[2] + tlOff.z,
           w: 0.30,
           h: 0.10,
@@ -917,14 +1139,18 @@ export class NPCTrafficSystem {
         }));
       }
 
-      const extras: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material }> = [];
+      repolishNPCSpecAfterUpgrade(spec);
+
+      const extras: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material; castShadow?: boolean }> = [];
       if (lCargo) {
         lCargo.geometry.translate(tlOff.x, tlOff.y, tlOff.z);
-        extras.push(lCargo);
+        normalizeMaterialTextureSpaces(lCargo.material);
+        extras.push({ ...lCargo, castShadow: true });
       }
       if (lDot) {
         lDot.geometry.translate(tlOff.x, tlOff.y, tlOff.z);
-        extras.push(lDot);
+        normalizeMaterialTextureSpaces(lDot.material);
+        extras.push({ ...lDot, castShadow: false });
       }
       this.visuals.refreshClassFromSpec('semi_trailer', extras);
     }

@@ -1,5 +1,11 @@
 import * as THREE from 'three';
+import {
+  LOOK_SPEC,
+  normalizeMaterialTextureSpaces,
+  VEHICLE_AXIS_GROUND_RULE,
+} from '../../core/PerfAndLookSpec';
 import { BlenderAssetRegistry } from '../assets/BlenderAssetRegistry';
+import type { CustomWheelCornerRig } from '../car/CarMeshFixer';
 import {
   DEFAULT_CUSTOMIZATION,
   type BodyKitId,
@@ -1115,16 +1121,50 @@ export class ModularKitSystem {
     );
 
     // 5. Paint, Finish, Carbon Hood, Window Tint & Underglow
+    const hasCustom = Boolean(this.handles.getCustomModelGroup());
     this.applyPaintAndFinish(cleanCfg.paintColor, cleanCfg.paintFinish);
-    this.carbonHoodMesh.visible = cleanCfg.carbonHood;
-    this.handles.glassMat.opacity = cleanCfg.windowTint;
-    const tintDark = THREE.MathUtils.clamp((cleanCfg.windowTint - 0.25) / 0.65, 0, 1);
-    this.handles.glassMat.color.setRGB(
-      THREE.MathUtils.lerp(0.055, 0.012, tintDark),
-      THREE.MathUtils.lerp(0.085, 0.018, tintDark),
-      THREE.MathUtils.lerp(0.145, 0.032, tintDark)
-    );
+    this.carbonHoodMesh.visible = !hasCustom && cleanCfg.carbonHood;
+
+    if (Math.abs(cleanCfg.windowTint - DEFAULT_CUSTOMIZATION.windowTint) < 1e-4) {
+      this.handles.glassMat.opacity = LOOK_SPEC.vehicleMaterials.glassOpacity;
+      this.handles.glassMat.color.set(LOOK_SPEC.vehicleMaterials.glassColorHex);
+    } else {
+      this.handles.glassMat.opacity = cleanCfg.windowTint;
+      const tintDark = THREE.MathUtils.clamp((cleanCfg.windowTint - 0.25) / 0.65, 0, 1);
+      this.handles.glassMat.color.set(LOOK_SPEC.vehicleMaterials.glassColorHex);
+      this.handles.glassMat.color.lerp(
+        new THREE.Color(tintDark < 0.35 ? '#26394A' : '#0B1218'),
+        Math.abs(tintDark - 0.35) * 0.65
+      );
+    }
+    this.handles.glassMat.depthWrite = false;
+    this.handles.glassMat.roughness = LOOK_SPEC.vehicleMaterials.glassRoughness;
+    this.handles.glassMat.metalness = LOOK_SPEC.vehicleMaterials.glassMetalness;
+    this.handles.glassMat.envMapIntensity = LOOK_SPEC.vehicleMaterials.glassEnvMapIntensity;
     this.handles.glassMat.needsUpdate = true;
+
+    const custom = this.handles.getCustomModelGroup();
+    if (custom) {
+      custom.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if (!m) continue;
+          if (/glass_tinted/i.test(m.name) || /glass_windows/i.test(mesh.name)) {
+            const gm = m as THREE.MeshStandardMaterial;
+            gm.transparent = true;
+            gm.depthWrite = false;
+            gm.opacity = this.handles.glassMat.opacity;
+            gm.color.copy(this.handles.glassMat.color);
+            gm.roughness = LOOK_SPEC.vehicleMaterials.glassRoughness;
+            gm.envMapIntensity = LOOK_SPEC.vehicleMaterials.glassEnvMapIntensity;
+            gm.needsUpdate = true;
+            mesh.renderOrder = Math.max(mesh.renderOrder, 2);
+          }
+        }
+      });
+    }
 
     this.applyUnderglow(cleanCfg.underglowEnabled, cleanCfg.underglowColor, clampedRide);
   }
@@ -1145,16 +1185,44 @@ export class ModularKitSystem {
   }
 
   private applyBodyKit(kit: BodyKitId): void {
-    this.gt3WidebodyGroup.visible = kit === 'gt3_widebody';
-    this.streetAeroGroup.visible = kit === 'street_aero';
+    const hasCustom = Boolean(this.handles.getCustomModelGroup());
+    // Never expose duplicate procedural splitters/skirts when a custom GLB model is active
+    this.gt3WidebodyGroup.visible = !hasCustom && kit === 'gt3_widebody';
+    this.streetAeroGroup.visible = !hasCustom && kit === 'street_aero';
+  }
+
+  private normalizeCustomAddonNode(node: THREE.Object3D): void {
+    node.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (!m) continue;
+        normalizeMaterialTextureSpaces(m);
+        if (/carbon_aero|carbon/i.test(m.name)) {
+          const pm = m as THREE.MeshPhysicalMaterial;
+          pm.color.set(LOOK_SPEC.vehicleMaterials.carbonColorHex);
+          pm.metalness = LOOK_SPEC.vehicleMaterials.carbonMetalness;
+          pm.roughness = LOOK_SPEC.vehicleMaterials.carbonRoughness;
+          if (pm.isMeshPhysicalMaterial) {
+            pm.clearcoat = LOOK_SPEC.vehicleMaterials.carbonClearcoat;
+            pm.clearcoatRoughness = 0.28;
+          }
+          pm.envMapIntensity = 0.72;
+          pm.needsUpdate = true;
+        }
+      }
+    });
   }
 
   private applyRearWing(wing: RearWingId): void {
-    this.handles.factoryWingGroup.visible = wing === 'active_flush';
-    this.swanNeckWingGroup.visible = wing === 'swan_neck_gt';
-    this.ducktailGroup.visible = wing === 'ducktail';
-
     const custom = this.handles.getCustomModelGroup();
+    this.handles.factoryWingGroup.visible = !custom && wing === 'active_flush';
+    this.swanNeckWingGroup.visible = !custom && wing === 'swan_neck_gt';
+    this.ducktailGroup.visible = !custom && wing === 'ducktail';
+
     if (!custom) return;
 
     const activeSpoiler = custom.getObjectByName('Active_Spoiler');
@@ -1168,7 +1236,9 @@ export class ModularKitSystem {
       if (cloned) {
         gt3Node = cloned.group;
         gt3Node.name = 'Blender_Garage_Wing_GT3';
-        gt3Node.position.set(0, 0.80, 2.02);
+        const baseZ = activeSpoiler ? activeSpoiler.position.z - 0.03 : 2.02;
+        gt3Node.position.set(0, 0.80, baseZ);
+        this.normalizeCustomAddonNode(gt3Node);
         custom.add(gt3Node);
       }
     }
@@ -1180,7 +1250,9 @@ export class ModularKitSystem {
       if (cloned) {
         duckNode = cloned.group;
         duckNode.name = 'Blender_Garage_Wing_Ducktail';
-        duckNode.position.set(0, 0.80, 2.06);
+        const baseZ = activeSpoiler ? activeSpoiler.position.z + 0.01 : 2.06;
+        duckNode.position.set(0, 0.80, baseZ);
+        this.normalizeCustomAddonNode(duckNode);
         custom.add(duckNode);
       }
     }
@@ -1223,12 +1295,6 @@ export class ModularKitSystem {
       const isLeft = wName === 'Wheel_FL' || wName === 'Wheel_RL';
       const isRear = wName === 'Wheel_RL' || wName === 'Wheel_RR';
 
-      // Hide/show original Wheel_Custom mesh children vs Blender Garage Wheel swap
-      for (const ch of wheelNode.children) {
-        if (ch.name.startsWith('Blender_Garage_Wheel_')) {
-          ch.visible = ch.name === `Blender_Garage_Wheel_${style}`;
-        }
-      }
       if (wheelNode instanceof THREE.Mesh) {
         // Store original geometry/material once on userData so multi_mesh restores cleanly
         if (!wheelNode.userData._origGeo) {
@@ -1238,16 +1304,52 @@ export class ModularKitSystem {
         if (chosenAsset) {
           const part = BlenderAssetRegistry.instance.extractMultiMaterialMerged(chosenAsset);
           if (part) {
-            const scaleR = isRear ? 0.36 / 0.33 : 0.345 / 0.33;
-            const scaleW = isRear ? 0.315 / 0.26 : 0.265 / 0.26;
+            for (const mat of part.materials) normalizeMaterialTextureSpaces(mat);
+            const targetR = isRear
+              ? VEHICLE_AXIS_GROUND_RULE.rearWheelRadiusM
+              : VEHICLE_AXIS_GROUND_RULE.frontWheelRadiusM;
+            const scaleR = targetR / 0.3313;
+            const scaleW = (isRear ? 0.315 : 0.265) / 0.263;
             wheelNode.geometry = part.geometry;
             wheelNode.material = part.materials;
-            wheelNode.scale.set(isLeft ? scaleW : -scaleW, scaleR, scaleR);
+            wheelNode.scale.set(scaleW, scaleR, scaleR);
+            wheelNode.rotation.y = isLeft ? 0 : Math.PI;
           }
         } else if (wheelNode.userData._origGeo) {
           wheelNode.geometry = wheelNode.userData._origGeo as THREE.BufferGeometry;
           wheelNode.material = wheelNode.userData._origMat as THREE.Material | THREE.Material[];
           wheelNode.scale.set(1, 1, 1);
+          wheelNode.rotation.y = 0;
+        }
+      } else {
+        // Multi-primitive GLTF wheel Group (e.g. player-apex-supercar.glb Wheel_FL/FR/RL/RR)
+        const swapName = chosenAsset ? `Blender_Garage_Wheel_${style}` : '';
+        let swapMesh = chosenAsset ? wheelNode.getObjectByName(swapName) : null;
+        if (chosenAsset && !swapMesh) {
+          const part = BlenderAssetRegistry.instance.extractMultiMaterialMerged(chosenAsset);
+          if (part) {
+            for (const mat of part.materials) normalizeMaterialTextureSpaces(mat);
+            const targetR = isRear
+              ? VEHICLE_AXIS_GROUND_RULE.rearWheelRadiusM
+              : VEHICLE_AXIS_GROUND_RULE.frontWheelRadiusM;
+            const scaleR = targetR / 0.3313;
+            const scaleW = (isRear ? 0.315 : 0.265) / 0.263;
+            const m = new THREE.Mesh(part.geometry, part.materials);
+            m.name = swapName;
+            m.castShadow = true;
+            m.receiveShadow = true;
+            m.scale.set(scaleW, scaleR, scaleR);
+            m.rotation.y = isLeft ? 0 : Math.PI;
+            wheelNode.add(m);
+            swapMesh = m;
+          }
+        }
+        for (const ch of wheelNode.children) {
+          if (ch.name.startsWith('Blender_Garage_Wheel_')) {
+            ch.visible = Boolean(chosenAsset && ch.name === swapName);
+          } else {
+            ch.visible = !chosenAsset || !swapMesh;
+          }
         }
       }
     }
@@ -1291,6 +1393,38 @@ export class ModularKitSystem {
     }
 
     const chassisGroup = this.handles.proceduralBodyGroup.parent;
+    const custom = this.handles.getCustomModelGroup();
+    if (custom) {
+      const cornerRigs = custom.userData?.wheelCornerRigs as CustomWheelCornerRig[] | undefined;
+      const customMinY =
+        typeof custom.userData?.groundMinY === 'number' && Number.isFinite(custom.userData.groundMinY)
+          ? (custom.userData.groundMinY as number)
+          : 0;
+      const safeBodyOffset = THREE.MathUtils.clamp(rideHeightOffset, -0.028, MAX_RIDE_HEIGHT_OFFSET);
+      if (chassisGroup && poseWheelsToFloor) {
+        chassisGroup.rotation.set(0, 0, 0);
+        chassisGroup.position.y = -carRootY - customMinY + safeBodyOffset;
+      }
+      if (Array.isArray(cornerRigs)) {
+        for (const cr of cornerRigs) {
+          const sideSign = cr.isLeft ? -1 : 1;
+          cr.camberPivot.rotation.z = sideSign * camberMagRad;
+          const maxReachY = Math.max(
+            cr.radius,
+            cr.radius * Math.cos(camberMagRad) + cr.width * 0.36 * Math.sin(camberMagRad),
+            cr.radius * 0.94 * Math.cos(camberMagRad) + cr.width * 0.49 * Math.sin(camberMagRad)
+          );
+          const liftY = Math.max(0, maxReachY - cr.radius);
+          cr.camberPivot.position.y = liftY;
+          if (poseWheelsToFloor) {
+            cr.steerPivot.rotation.y = 0;
+            cr.steerPivot.position.y = cr.basePos.y - safeBodyOffset;
+          }
+        }
+      }
+      return;
+    }
+
     if (chassisGroup && poseWheelsToFloor) {
       chassisGroup.rotation.set(0, 0, 0);
       chassisGroup.position.y = Math.max(rideHeightOffset, minSafeChassisY);
@@ -1304,10 +1438,11 @@ export class ModularKitSystem {
     paintMat.color.set(paintColor);
 
     if (finish === 'metallic') {
-      paintMat.metalness = 0.72;
-      paintMat.roughness = 0.18;
-      paintMat.clearcoat = 1.0;
-      paintMat.clearcoatRoughness = 0.05;
+      paintMat.metalness = LOOK_SPEC.vehicleMaterials.paintMetalness;
+      paintMat.roughness = LOOK_SPEC.vehicleMaterials.paintRoughness;
+      paintMat.clearcoat = LOOK_SPEC.vehicleMaterials.paintClearcoat;
+      paintMat.clearcoatRoughness = LOOK_SPEC.vehicleMaterials.paintClearcoatRoughness;
+      paintMat.envMapIntensity = LOOK_SPEC.vehicleMaterials.paintEnvMapIntensity;
       paintMat.iridescence = 0;
       paintMat.sheen = 0;
     } else if (finish === 'matte') {
@@ -1315,6 +1450,7 @@ export class ModularKitSystem {
       paintMat.roughness = 0.56;
       paintMat.clearcoat = 0.08;
       paintMat.clearcoatRoughness = 0.45;
+      paintMat.envMapIntensity = 0.95;
       paintMat.iridescence = 0;
       paintMat.sheen = 0;
     } else if (finish === 'satin') {
@@ -1322,6 +1458,7 @@ export class ModularKitSystem {
       paintMat.roughness = 0.34;
       paintMat.clearcoat = 0.45;
       paintMat.clearcoatRoughness = 0.22;
+      paintMat.envMapIntensity = 1.15;
       paintMat.iridescence = 0;
       paintMat.sheen = 0.28;
       paintMat.sheenRoughness = 0.48;
@@ -1332,6 +1469,7 @@ export class ModularKitSystem {
       paintMat.roughness = 0.14;
       paintMat.clearcoat = 1.0;
       paintMat.clearcoatRoughness = 0.03;
+      paintMat.envMapIntensity = LOOK_SPEC.vehicleMaterials.paintEnvMapIntensity;
       paintMat.iridescence = 1.0;
       paintMat.iridescenceIOR = 1.42;
       paintMat.iridescenceThicknessRange = [180, 560];
@@ -1354,6 +1492,7 @@ export class ModularKitSystem {
             std.color.copy(paintMat.color);
             std.metalness = paintMat.metalness;
             std.roughness = paintMat.roughness;
+            std.envMapIntensity = paintMat.envMapIntensity;
             if ((std as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
               const pm = std as THREE.MeshPhysicalMaterial;
               pm.clearcoat = paintMat.clearcoat;
@@ -1361,6 +1500,9 @@ export class ModularKitSystem {
               pm.iridescence = paintMat.iridescence;
               pm.iridescenceIOR = paintMat.iridescenceIOR;
               pm.iridescenceThicknessRange = paintMat.iridescenceThicknessRange;
+              pm.sheen = paintMat.sheen;
+              pm.sheenRoughness = paintMat.sheenRoughness;
+              pm.sheenColor.copy(paintMat.sheenColor);
             }
             std.needsUpdate = true;
           } else if (/brake_caliper/i.test(m.name) || /caliper/i.test(mesh.name)) {

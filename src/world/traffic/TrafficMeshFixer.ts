@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LOOK_SPEC, normalizeMaterialTextureSpaces } from '../../core/PerfAndLookSpec';
 import { computeCreaseSplitNormals } from '../../engine/car/CarMeshFixer';
 import { mergeGeometryParts, type GeometryPart } from '../road/GeomUtils';
 import type { WheelAssemblyGeometries } from './AutoLoftBuilder';
@@ -72,10 +73,7 @@ export interface TrafficFleetFixReport {
 }
 
 const NPCS_POLISHED = new WeakSet<object>();
-const MATS_TINY_ALBEDO_LIMIT_R = 0.06;
-const MATS_TINY_ALBEDO_LIMIT_G = 0.085;
-const MATS_TINY_ALBEDO_LIMIT_B = 0.12;
-const WHEELHOUSE_LINER_HEX = 0x111317;
+const WHEELHOUSE_LINER_HEX = 0x0e1014;
 const NPC_CREASE_ANGLE_DEG = 38;
 
 let cachedTightContactShadowTex: THREE.Texture | null = null;
@@ -177,39 +175,29 @@ export function disposeTrafficMeshFixerResources(): void {
 }
 
 /**
- * Tunes an NPC vehicle glass material for crisp, non-milky dark reflections
- * so interior headrests, steering wheels, and dash silhouettes read cleanly.
+ * Tunes an NPC vehicle glass material for crisp, non-pitch-black translucent reflections
+ * calibrated to `LOOK_SPEC.vehicleMaterials` (`depthWrite: false`, `opacity: ~0.58`).
  */
 export function tuneNPCGlassMaterial(material: THREE.Material): THREE.Material {
   const std = material as THREE.MeshStandardMaterial;
   const phys = material as THREE.MeshPhysicalMaterial;
+  const vm = LOOK_SPEC.vehicleMaterials;
 
   if (typeof std.roughness === 'number') {
-    std.roughness = THREE.MathUtils.clamp(std.roughness, 0.02, 0.08);
+    std.roughness = vm.glassRoughness;
   }
   if (typeof std.metalness === 'number') {
-    std.metalness = THREE.MathUtils.clamp(std.metalness, 0.06, 0.16);
+    std.metalness = vm.glassMetalness;
   }
 
   std.transparent = true;
-  std.opacity = THREE.MathUtils.clamp(
-    typeof std.opacity === 'number' && std.opacity > 0 ? std.opacity : 0.75,
-    0.72,
-    0.78
-  );
-  std.envMapIntensity = Math.max(
-    typeof std.envMapIntensity === 'number' ? std.envMapIntensity : 1.75,
-    1.6
-  );
+  std.opacity = vm.glassOpacity;
+  std.envMapIntensity = vm.glassEnvMapIntensity;
   std.depthWrite = false;
   std.side = THREE.FrontSide;
 
   if (std.color && std.color.isColor) {
-    std.color.setRGB(
-      Math.min(std.color.r, MATS_TINY_ALBEDO_LIMIT_R),
-      Math.min(std.color.g, MATS_TINY_ALBEDO_LIMIT_G),
-      Math.min(std.color.b, MATS_TINY_ALBEDO_LIMIT_B)
-    );
+    std.color.set(vm.glassColorHex);
   }
 
   if (phys.isMeshPhysicalMaterial) {
@@ -220,6 +208,7 @@ export function tuneNPCGlassMaterial(material: THREE.Material): THREE.Material {
     phys.reflectivity = Math.max(phys.reflectivity ?? 0.95, 0.9);
   }
 
+  normalizeMaterialTextureSpaces(material);
   std.userData.npcGlassTuned = true;
   std.needsUpdate = true;
   return material;
@@ -264,6 +253,7 @@ export function polishTrafficInstanceShadow(
     if ('map' in mat) {
       mat.map = tex;
     }
+    normalizeMaterialTextureSpaces(mat);
     mat.userData.tightShadowApplied = true;
     mat.needsUpdate = true;
   }
@@ -616,6 +606,7 @@ function polishSpecInternal(
     if ('map' in basicMat) {
       basicMat.map = getSharedTightContactShadowTexture();
     }
+    normalizeMaterialTextureSpaces(basicMat);
     basicMat.userData.tightShadowApplied = true;
     basicMat.needsUpdate = true;
   }
@@ -649,6 +640,34 @@ export function polishNPCSpec(
   options: TrafficMeshFixOptions = {}
 ): NPCSpecFixResult {
   return polishSpecInternal(spec, options, null);
+}
+
+/**
+ * Re-enforces flush tire-to-asphalt grounding (`wm.y === wm.radius`, `originGroundOffset = 0`)
+ * and tight contact-shadow footprint after GLB assets upgrade a vehicle spec.
+ */
+export function repolishNPCSpecAfterUpgrade(spec: PolishableNPCSpec): void {
+  if (spec.wheels && spec.wheels.length > 0) {
+    let radiusSum = 0;
+    for (let i = 0; i < spec.wheels.length; i++) {
+      const wm = spec.wheels[i];
+      if (wm.radius > 0.05) {
+        wm.y = wm.radius;
+      }
+      radiusSum += wm.radius;
+    }
+    const meanR = radiusSum / spec.wheels.length;
+    if (Number.isFinite(meanR) && meanR > 0.05) {
+      spec.meanWheelRadius = meanR;
+    }
+  }
+
+  const bodyFullW = spec.halfWidth * 2;
+  const bodyFullL = spec.halfLength * 2;
+  if (bodyFullW > 0.1 && bodyFullL > 0.1) {
+    spec.shadowWidth = THREE.MathUtils.clamp(spec.shadowWidth, bodyFullW * 1.06, bodyFullW * 1.12);
+    spec.shadowLength = THREE.MathUtils.clamp(spec.shadowLength, bodyFullL * 1.02, bodyFullL * 1.07);
+  }
 }
 
 function collectSpecsFromTemplates(templates: TrafficFleetTemplatesInput): PolishableNPCSpec[] {
@@ -756,6 +775,7 @@ export function fixTrafficFleetModels(
     if ('map' in basicMat) {
       basicMat.map = getSharedTightContactShadowTexture();
     }
+    normalizeMaterialTextureSpaces(basicMat);
     basicMat.userData.tightShadowApplied = true;
     basicMat.needsUpdate = true;
     materialsTuned++;

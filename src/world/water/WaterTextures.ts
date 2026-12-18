@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { enforceTextureColorSpace } from '../../core/PerfAndLookSpec';
 
 const TEX_SIZE = 512;
 const TEX_MASK = TEX_SIZE - 1;
@@ -156,7 +157,7 @@ function finalizeDataTexture(
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.generateMipmaps = true;
   tex.anisotropy = Math.max(1, maxAnisotropy);
-  tex.colorSpace = THREE.NoColorSpace;
+  enforceTextureColorSpace(tex, 'data');
   tex.needsUpdate = true;
   return tex;
 }

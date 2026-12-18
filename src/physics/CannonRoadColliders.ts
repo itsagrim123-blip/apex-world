@@ -1,5 +1,6 @@
 import * as CANNON from 'cannon-es';
 import * as THREE from 'three';
+import { PERF_BUDGET } from '../core/PerfAndLookSpec';
 import {
   COASTAL_OCEAN_Y,
   getRoadSampleAtZ,
@@ -11,14 +12,14 @@ import {
 } from '../world/WorldQuery';
 import type { CannonWorldManager } from './CannonWorldManager';
 
-const CHORD_Z_STEP_M = 8.5;
+const CHORD_Z_STEP_M = 12.0;
 const CHORD_OVERLAP_M = 0.5;
 const DECK_THICKNESS_M = 1.2;
 const DECK_HALF_THICK_M = DECK_THICKNESS_M * 0.5;
 
-const STREAM_BEHIND_M = 120;
-const STREAM_AHEAD_M = 220;
-const ROAD_POOL_SIZE = 44;
+const STREAM_BEHIND_M = 60;
+const STREAM_AHEAD_M = 180;
+const ROAD_POOL_SIZE = 22;
 
 const WALL_HALF_WIDTH_M = 0.35;
 const WALL_HALF_HEIGHT_M = 0.85;
@@ -33,7 +34,8 @@ const TERRAIN_TILE_HALF_SPAN_M = 7.05;
 const TERRAIN_TILE_HALF_THICK_M = 0.75;
 const TERRAIN_GRID_COUNT = 9; // 3x3 local off-road catcher tiles
 
-const DEFAULT_TRAFFIC_POOL_SIZE = 28;
+const DEFAULT_TRAFFIC_POOL_SIZE = PERF_BUDGET.desktop.npcMaxTotalActive;
+const TRAFFIC_PROXY_RADIUS_M = 75;
 const PARKED_Y = -10000;
 const INVALID_CHUNK_IDX = Number.NaN;
 
@@ -186,11 +188,17 @@ function setBodyActiveState(body: CANNON.Body, active: boolean, group: number): 
     body.shapes[0].collisionFilterGroup = group;
     body.shapes[0].collisionFilterMask = mask;
   }
-  if (!active) {
+  if (active) {
+    if (body.sleepState === CANNON.Body.SLEEPING) {
+      body.wakeUp();
+    }
+  } else {
     body.position.set(0, PARKED_Y, 0);
     body.previousPosition.set(0, PARKED_Y, 0);
     body.interpolatedPosition.set(0, PARKED_Y, 0);
     body.velocity.setZero();
+    body.angularVelocity.setZero();
+    body.sleep();
   }
   body.aabbNeedsUpdate = true;
 }
@@ -218,10 +226,10 @@ function shiftBodyPosition(body: CANNON.Body, sx: number, sy: number, sz: number
 }
 
 /**
- * Streams a sliding zero-allocation pool of `CANNON.Box` road deck chords (`120m` behind to
- * `220m` ahead, `8.5m` overlapped segments flush with `roadY`), flanking terrain/verge catchers,
+ * Streams a sliding zero-allocation pool of `CANNON.Box` road deck chords (`60m` behind to
+ * `180m` ahead, `12m` overlapped segments flush with `roadY`), flanking terrain/verge catchers,
  * guardrails/tunnel walls (preserving the Golden Cove coastal beach access gap), and a fixed pool
- * of kinematic NPC traffic collision boxes.
+ * of kinematic NPC traffic collision boxes bounded to a `75m` radius around the player car.
  */
 export class CannonRoadColliders {
   private readonly worldManager: CannonWorldManager;
@@ -235,6 +243,7 @@ export class CannonRoadColliders {
 
   private readonly coveredScratch: boolean[] = new Array(ROAD_POOL_SIZE).fill(false);
   private readonly originOffset = new THREE.Vector3();
+  private readonly lastPlayerLocalPos = new THREE.Vector3();
 
   private lastMinIdx = Number.NaN;
   private lastMaxIdx = Number.NaN;
@@ -283,7 +292,7 @@ export class CannonRoadColliders {
       options.trafficPoolSize ?? DEFAULT_TRAFFIC_POOL_SIZE
     );
 
-    // 1. Preallocate 44 road chord slots
+    // 1. Preallocate 22 road chord slots (12m segments, 60m behind to 180m ahead)
     for (let i = 0; i < ROAD_POOL_SIZE; i++) {
       const deckBox = new CANNON.Box(
         new CANNON.Vec3(9.2, DECK_HALF_THICK_M, (CHORD_Z_STEP_M + CHORD_OVERLAP_M) * 0.5)
@@ -386,13 +395,14 @@ export class CannonRoadColliders {
       });
     }
 
-    // 3. Preallocate kinematic NPC traffic collider pool
+    // 3. Preallocate kinematic NPC traffic collider pool (allowSleep = true for distant/parked slots)
     for (let i = 0; i < trafficPoolSize; i++) {
       const box = new CANNON.Box(new CANNON.Vec3(0.95, 0.72, 2.25));
       const body = new CANNON.Body({
         mass: 0,
         type: CANNON.Body.KINEMATIC,
         material: worldManager.trafficMaterial,
+        allowSleep: true,
         collisionResponse: true,
         collisionFilterGroup: GROUP_BARRIER_TRAFFIC,
         collisionFilterMask: 0,
@@ -401,6 +411,7 @@ export class CannonRoadColliders {
       box.collisionFilterGroup = GROUP_BARRIER_TRAFFIC;
       box.collisionFilterMask = 0;
       body.addShape(box);
+      body.sleep();
       worldManager.addBody(body);
 
       this.trafficSlots.push({
@@ -410,7 +421,7 @@ export class CannonRoadColliders {
       });
     }
 
-    this.update(new THREE.Vector3(0, 0, 0), this.originOffset);
+    this.update(this.lastPlayerLocalPos, this.originOffset);
   }
 
   private createStaticBoxBody(
@@ -426,12 +437,16 @@ export class CannonRoadColliders {
       mass: 0,
       type: CANNON.Body.STATIC,
       material,
+      allowSleep: true,
       collisionResponse: true,
       collisionFilterGroup: group,
       collisionFilterMask: mask,
       position: new CANNON.Vec3(0, PARKED_Y, 0),
     });
     body.addShape(box);
+    if (!active) {
+      body.sleep();
+    }
     this.worldManager.addBody(body);
     return body;
   }
@@ -441,16 +456,18 @@ export class CannonRoadColliders {
    * off-road terrain catchers around the player's local position and current `originOffset`.
    */
   public update(playerLocalPos: THREE.Vector3, originOffset: THREE.Vector3): void {
+    this.lastPlayerLocalPos.copy(playerLocalPos);
     this.originOffset.copy(originOffset);
     const absX = playerLocalPos.x + originOffset.x;
     const absZ = playerLocalPos.z + originOffset.z;
+    if (!Number.isFinite(absX) || !Number.isFinite(absZ)) return;
 
     this.updateRoadWindow(absZ);
     this.updateTerrainGrid(absX, absZ);
   }
 
   private updateRoadWindow(absZ: number): void {
-    // Car drives along -Z: 120m behind is absZ + 120, 220m ahead is absZ - 220
+    // Car drives along -Z: 60m behind is absZ + 60, 180m ahead is absZ - 180
     const minIdx = Math.floor((absZ - STREAM_AHEAD_M) / CHORD_Z_STEP_M);
     const rawMaxIdx = Math.ceil((absZ + STREAM_BEHIND_M) / CHORD_Z_STEP_M);
     const maxIdx = Math.min(rawMaxIdx, minIdx + ROAD_POOL_SIZE - 1);
@@ -843,41 +860,82 @@ export class CannonRoadColliders {
   }
 
   /**
-   * Syncs the preallocated pool of kinematic `CANNON.Box` traffic obstacle bodies to nearby
-   * NPC vehicles (local floating-origin coordinates). Excess pool slots are parked out of bounds.
+   * Syncs the preallocated pool of kinematic `CANNON.Box` traffic obstacle bodies ONLY for
+   * NPC vehicles within `75m` of the player car (local floating-origin coordinates). Distant and
+   * excess pool slots are slept and parked out of bounds so broadphase skips them.
    */
-  public syncTrafficObstacles(obstacles: ReadonlyArray<TrafficObstacleInput>): void {
-    const count = Math.min(obstacles.length, this.trafficSlots.length);
-    this.activeTrafficCount = count;
+  public syncTrafficObstacles(
+    obstacles: ReadonlyArray<TrafficObstacleInput>,
+    playerLocalPos: THREE.Vector3 = this.lastPlayerLocalPos,
+    maxRadiusM = TRAFFIC_PROXY_RADIUS_M
+  ): void {
+    const px = playerLocalPos.x;
+    const py = playerLocalPos.y;
+    const pz = playerLocalPos.z;
+    const maxRadiusSq = maxRadiusM * maxRadiusM;
+    const maxSlots = this.trafficSlots.length;
+    let activeIdx = 0;
 
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < obstacles.length && activeIdx < maxSlots; i++) {
       const obs = obstacles[i];
-      const slot = this.trafficSlots[i];
+      const ox = obs.position.x;
+      const oy = obs.position.y;
+      const oz = obs.position.z;
+      if (!Number.isFinite(ox) || !Number.isFinite(oy) || !Number.isFinite(oz)) {
+        continue;
+      }
+
+      const dx = ox - px;
+      const dy = oy - py;
+      const dz = oz - pz;
+      if (dx * dx + dy * dy + dz * dz > maxRadiusSq) {
+        continue;
+      }
+
+      const slot = this.trafficSlots[activeIdx++];
       const body = slot.body;
 
       const hx = obs.halfExtents ? obs.halfExtents.x : (obs.halfWidth ?? 0.95);
       const hy = obs.halfExtents ? obs.halfExtents.y : (obs.halfHeight ?? 0.72);
       const hz = obs.halfExtents ? obs.halfExtents.z : (obs.halfLength ?? 2.25);
+      if (!Number.isFinite(hx) || !Number.isFinite(hy) || !Number.isFinite(hz)) {
+        activeIdx--;
+        continue;
+      }
 
       resizeBoxInPlace(body, slot.box, hx, hy, hz);
       if (!slot.active) {
         slot.active = true;
         setBodyActiveState(body, true, GROUP_BARRIER_TRAFFIC);
+      } else if (body.sleepState === CANNON.Body.SLEEPING) {
+        body.wakeUp();
       }
 
-      body.position.set(obs.position.x, obs.position.y, obs.position.z);
+      body.position.set(ox, oy, oz);
       body.previousPosition.copy(body.position);
       body.interpolatedPosition.copy(body.position);
-      body.quaternion.set(
-        obs.quaternion.x,
-        obs.quaternion.y,
-        obs.quaternion.z,
-        obs.quaternion.w
-      );
+      if (
+        Number.isFinite(obs.quaternion.x) &&
+        Number.isFinite(obs.quaternion.y) &&
+        Number.isFinite(obs.quaternion.z) &&
+        Number.isFinite(obs.quaternion.w)
+      ) {
+        body.quaternion.set(
+          obs.quaternion.x,
+          obs.quaternion.y,
+          obs.quaternion.z,
+          obs.quaternion.w
+        );
+      }
       body.previousQuaternion.copy(body.quaternion);
       body.interpolatedQuaternion.copy(body.quaternion);
 
-      if (obs.velocity) {
+      if (
+        obs.velocity &&
+        Number.isFinite(obs.velocity.x) &&
+        Number.isFinite(obs.velocity.y) &&
+        Number.isFinite(obs.velocity.z)
+      ) {
         body.velocity.set(obs.velocity.x, obs.velocity.y, obs.velocity.z);
       } else {
         body.velocity.setZero();
@@ -885,7 +943,9 @@ export class CannonRoadColliders {
       body.aabbNeedsUpdate = true;
     }
 
-    for (let i = count; i < this.trafficSlots.length; i++) {
+    this.activeTrafficCount = activeIdx;
+
+    for (let i = activeIdx; i < maxSlots; i++) {
       const slot = this.trafficSlots[i];
       if (slot.active) {
         slot.active = false;
@@ -914,9 +974,11 @@ export class CannonRoadColliders {
     const sx = shift.x;
     const sy = shift.y;
     const sz = shift.z;
+    if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz)) return;
     if (sx === 0 && sy === 0 && sz === 0) return;
 
     this.originOffset.add(shift);
+    this.lastPlayerLocalPos.sub(shift);
 
     for (let i = 0; i < this.roadSlots.length; i++) {
       const slot = this.roadSlots[i];

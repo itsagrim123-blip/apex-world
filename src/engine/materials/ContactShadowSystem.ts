@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import {
+  normalizeMaterialTextureSpaces,
+  VEHICLE_AXIS_GROUND_RULE,
+} from '../../core/PerfAndLookSpec';
 import type { WheelTelemetry } from '../../types/sim';
 
 export interface ContactShadowOptions {
@@ -74,13 +78,16 @@ function buildContactShadowTexture(): THREE.CanvasTexture {
   // PlaneGeometry rotated -PI/2 around X:
   // u in [0, 1] -> -X (left) to +X (right)
   // canvas y=0 (v=1) -> -Z (front nose), canvas y=size (v=0) -> +Z (rear tail)
+  const quadW = 3.15;
+  const quadL = 5.65;
+  const wc = VEHICLE_AXIS_GROUND_RULE.wheelCenters;
   const tirePatches: ReadonlyArray<{ cx: number; cy: number; rx: number; ry: number; weight: number }> = [
-    // FL & FR tires (front track ~ +/- 0.27 * width, z ~ -1.36 -> cy ~ 0.26)
-    { cx: 0.228, cy: 0.26, rx: 0.088, ry: 0.115, weight: 0.98 },
-    { cx: 0.772, cy: 0.26, rx: 0.088, ry: 0.115, weight: 0.98 },
-    // RL & RR tires (slightly wider rear tires, z ~ +1.34 -> cy ~ 0.738)
-    { cx: 0.222, cy: 0.738, rx: 0.098, ry: 0.122, weight: 1.0 },
-    { cx: 0.778, cy: 0.738, rx: 0.098, ry: 0.122, weight: 1.0 },
+    // FL & FR tires (tight rubber contact patch matching VEHICLE_AXIS_GROUND_RULE)
+    { cx: 0.5 + wc.fl[0] / quadW, cy: 0.5 + wc.fl[2] / quadL, rx: 0.048, ry: 0.056, weight: 1.0 },
+    { cx: 0.5 + wc.fr[0] / quadW, cy: 0.5 + wc.fr[2] / quadL, rx: 0.048, ry: 0.056, weight: 1.0 },
+    // RL & RR tires (wider rear tires)
+    { cx: 0.5 + wc.rl[0] / quadW, cy: 0.5 + wc.rl[2] / quadL, rx: 0.056, ry: 0.062, weight: 1.0 },
+    { cx: 0.5 + wc.rr[0] / quadW, cy: 0.5 + wc.rr[2] / quadL, rx: 0.056, ry: 0.062, weight: 1.0 },
   ];
 
   for (let y = 0; y < size; y++) {
@@ -92,33 +99,33 @@ function buildContactShadowTexture(): THREE.CanvasTexture {
       const borderX = smoothstep(0.03, 0.15, cx) * smoothstep(0.97, 0.85, cx);
       const quadFeather = borderX * borderY;
 
-      // 1. Tight underbody chassis AO core (dark under belly & side skirts, soft nose/diffuser feather)
-      const dxBody = (cx - 0.5) / 0.305;
-      const dyBody = (cy - 0.505) / 0.385;
-      const bodySuperEllipse = Math.pow(Math.abs(dxBody), 2.4) + Math.pow(Math.abs(dyBody), 2.8);
-      const underbodyCore = Math.exp(-bodySuperEllipse * 2.15) * 0.84;
+      // 1. Tight underbody chassis sill AO core (dense beneath side skirts/splitter/diffuser, crisp sill edge)
+      const dxBody = (cx - 0.5) / 0.308;
+      const dyBody = (cy - 0.5) / 0.396;
+      const bodySuperEllipse = Math.pow(Math.abs(dxBody), 4.2) + Math.pow(Math.abs(dyBody), 4.8);
+      const underbodyCore = Math.exp(-bodySuperEllipse * 1.85) * 0.91;
 
-      // Broad soft ambient occlusion halo around sill & under-bumper skirts
-      const dxHalo = (cx - 0.5) / 0.38;
+      // Restrained soft ambient occlusion halo outside sill & under-bumper skirts
+      const dxHalo = (cx - 0.5) / 0.36;
       const dyHalo = (cy - 0.5) / 0.43;
       const haloDistSq = dxHalo * dxHalo + dyHalo * dyHalo;
-      const ambientHalo = Math.exp(-haloDistSq * 2.4) * 0.36;
+      const ambientHalo = Math.exp(-haloDistSq * 2.6) * 0.32;
 
-      // 2. Four tight dark tire contact patches + wheel-arch pocket darkening
+      // 2. Four tight dark tire contact patches + subtle wheel-arch pocket bleed
       let tireOcclusion = 0;
       for (let t = 0; t < tirePatches.length; t++) {
         const tp = tirePatches[t];
         const tx = (cx - tp.cx) / tp.rx;
         const ty = (cy - tp.cy) / tp.ry;
         const d2 = tx * tx + ty * ty;
-        // Tight ultra-dark contact footprint + softer wheel-well arch bleed inward
-        const contactCore = Math.exp(-d2 * 3.1) * tp.weight;
-        const archBleed = Math.exp(-d2 * 1.15) * 0.42;
+        // Crisp dark contact footprint directly beneath rubber patch + softer shoulder bleed
+        const contactCore = Math.exp(-Math.pow(d2, 1.3) * 2.75) * tp.weight;
+        const archBleed = Math.exp(-d2 * 0.92) * 0.34;
         tireOcclusion = Math.max(tireOcclusion, Math.min(1, contactCore + archBleed));
       }
 
       // Combine cleanly with zero rectangular border clipping
-      const rawAlpha = 1 - (1 - Math.max(underbodyCore, ambientHalo)) * (1 - tireOcclusion * 0.92);
+      const rawAlpha = 1 - (1 - Math.max(underbodyCore, ambientHalo)) * (1 - tireOcclusion * 0.96);
       const alpha = THREE.MathUtils.clamp(rawAlpha * quadFeather, 0, 1);
 
       const idx = (y * size + x) * 4;
@@ -315,14 +322,14 @@ export function disposeSharedContactShadowResources(): void {
 }
 
 const WHEEL_LOCAL_ANCHORS: ReadonlyArray<{ x: number; z: number; isFront: boolean; isLeft: boolean }> = [
-  { x: -0.78, z: -1.36, isFront: true, isLeft: true },
-  { x: 0.78, z: -1.36, isFront: true, isLeft: false },
-  { x: -0.80, z: 1.34, isFront: false, isLeft: true },
-  { x: 0.80, z: 1.34, isFront: false, isLeft: false },
+  { x: VEHICLE_AXIS_GROUND_RULE.wheelCenters.fl[0], z: VEHICLE_AXIS_GROUND_RULE.wheelCenters.fl[2], isFront: true, isLeft: true },
+  { x: VEHICLE_AXIS_GROUND_RULE.wheelCenters.fr[0], z: VEHICLE_AXIS_GROUND_RULE.wheelCenters.fr[2], isFront: true, isLeft: false },
+  { x: VEHICLE_AXIS_GROUND_RULE.wheelCenters.rl[0], z: VEHICLE_AXIS_GROUND_RULE.wheelCenters.rl[2], isFront: false, isLeft: true },
+  { x: VEHICLE_AXIS_GROUND_RULE.wheelCenters.rr[0], z: VEHICLE_AXIS_GROUND_RULE.wheelCenters.rr[2], isFront: false, isLeft: false },
 ];
 
 /**
- * Creates a grounded contact-shadow quad (~8 mm above asphalt, polygon-offset) and,
+ * Creates a grounded contact-shadow quad (~6 mm above asphalt, polygon-offset) and,
  * when `includeGroundBounce` is true, additive rear taillight ground bounce,
  * front headlight ground spill, and >340C brake-rotor inner wheel-barrel glows.
  */
@@ -331,8 +338,8 @@ export function createVehicleContactShadowGroup(
 ): VehicleContactShadowHandle {
   const width = options.width ?? 3.15;
   const length = options.length ?? 5.65;
-  const baseOpacity = options.opacity ?? 0.82;
-  const groundYOffset = options.groundYOffset ?? 0.008;
+  const baseOpacity = options.opacity ?? 0.90;
+  const groundYOffset = options.groundYOffset ?? 0.006;
   const includeGroundBounce = options.includeGroundBounce ?? false;
   const includeBarrelGlows = options.includeBarrelGlows ?? includeGroundBounce;
   const enablePointLights = options.enablePointLights ?? false;
@@ -344,7 +351,7 @@ export function createVehicleContactShadowGroup(
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
 
-  // 1. Grounded contact shadow quad (8 mm above asphalt, zero Z-fighting)
+  // 1. Grounded contact shadow quad (6 mm above asphalt, zero Z-fighting)
   const shadowGeo = new THREE.PlaneGeometry(width, length);
   shadowGeo.rotateX(-Math.PI / 2);
   geometries.push(shadowGeo);
@@ -358,11 +365,14 @@ export function createVehicleContactShadowGroup(
     polygonOffsetFactor: -3,
     polygonOffsetUnits: -3,
   });
+  normalizeMaterialTextureSpaces(shadowMat);
   materials.push(shadowMat);
 
   const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
   shadowMesh.position.y = groundYOffset;
   shadowMesh.renderOrder = 1;
+  shadowMesh.castShadow = false;
+  shadowMesh.receiveShadow = false;
   group.add(shadowMesh);
 
   // 2. Optional additive ground bounce projections & brake-rotor wheel-barrel glows
@@ -499,8 +509,8 @@ export function createVehicleContactShadowGroup(
   const tmpColor = new THREE.Color();
 
   const updateContactShadowAndBounce = (params: ContactShadowUpdateParams): void => {
-    const frontR = params.frontWheelRadius ?? 0.345;
-    const rearR = params.rearWheelRadius ?? 0.36;
+    const frontR = params.frontWheelRadius ?? VEHICLE_AXIS_GROUND_RULE.frontWheelRadiusM;
+    const rearR = params.rearWheelRadius ?? VEHICLE_AXIS_GROUND_RULE.rearWheelRadiusM;
     const brake = THREE.MathUtils.clamp(params.brake ?? 0, 0, 1);
     const night = THREE.MathUtils.clamp(params.nightFactor ?? 0, 0, 1);
     const wetness = THREE.MathUtils.clamp(params.wetness ?? 0, 0, 1);

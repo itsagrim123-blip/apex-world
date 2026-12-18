@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LOOK_SPEC, PERF_BUDGET } from '../../core/PerfAndLookSpec';
 import { sampleCloudCoverage } from '../AtmosphereHydroContract';
 import { WorldEnvironmentState } from '../WorldEnvironmentState';
 
@@ -6,7 +7,7 @@ export { sampleCloudCoverage };
 
 const CLOUD_SHADOW_STRENGTH_KEY = '__apexCloudShadowStrengthUniform';
 const CLOUD_SHADOW_INJECTED_KEY = '__apexCloudShadowInjected';
-const DEFAULT_PROBE_INTERVAL_SEC = 0.4;
+const DEFAULT_PROBE_INTERVAL_SEC = 15.0;
 
 /**
  * Evaluates normalized solar irradiance transmission (`0.38..1.0`) under drifting overhead
@@ -260,8 +261,10 @@ export interface CloudProbeUpdateParams {
 }
 
 /**
- * Throttled `PMREMGenerator` environment probe (0.4s default interval) capturing live sky
+ * Single-shot / throttled `PMREMGenerator` environment probe capturing live sky
  * and volumetric cloud domes into `scene.environment` while cleanly disposing old render targets.
+ * Avoids redundant PMREM re-renders unless `capture()` is invoked directly (e.g. preset switches)
+ * or the atmospheric state signature changes after cooldown.
  */
 export class CloudEnvironmentProbe {
   public readonly intervalSec: number;
@@ -279,6 +282,7 @@ export class CloudEnvironmentProbe {
   private cubeCamera: THREE.CubeCamera | null = null;
 
   private cooldownSec = 0;
+  private lastAtmSignature = '';
   private disposed = false;
 
   private readonly savedVisibility: Array<{ obj: THREE.Object3D; visible: boolean }> = [];
@@ -299,10 +303,10 @@ export class CloudEnvironmentProbe {
       opts = rendererOrOptions;
     }
 
-    this.intervalSec = Math.max(0.05, opts?.intervalSec ?? DEFAULT_PROBE_INTERVAL_SEC);
+    this.intervalSec = Math.max(0.25, opts?.intervalSec ?? DEFAULT_PROBE_INTERVAL_SEC);
     this.sigma = opts?.sigma ?? 0.015;
     this.near = opts?.near ?? 0.1;
-    this.far = opts?.far ?? 6500;
+    this.far = opts?.far ?? Math.max(3000, PERF_BUDGET.desktop.terrainAheadM * 4);
     this.size = opts?.size ?? 128;
     this.useCubeCamera = opts?.useCubeCamera ?? false;
   }
@@ -313,6 +317,20 @@ export class CloudEnvironmentProbe {
 
   public reset(): void {
     this.cooldownSec = 0;
+    this.lastAtmSignature = '';
+  }
+
+  private computeAtmosphereSignature(): string {
+    const u = WorldEnvironmentState.uniforms;
+    const sd = u.uSunDirection.value;
+    const sz = u.uSkyZenithColor.value;
+    const sh = u.uSkyHorizonColor.value;
+    return (
+      `${Math.round(sd.x * 20)},${Math.round(sd.y * 20)},${Math.round(sd.z * 20)}|` +
+      `${Math.round(sz.r * 24)},${Math.round(sz.g * 24)},${Math.round(sz.b * 24)}|` +
+      `${Math.round(sh.r * 24)},${Math.round(sh.g * 24)},${Math.round(sh.b * 24)}|` +
+      `${Math.round(u.uCloudCoverage.value * 12)}|${Math.round(u.uNightFactor.value * 20)}|${Math.round(u.uWetness.value * 8)}`
+    );
   }
 
   /**
@@ -361,8 +379,15 @@ export class CloudEnvironmentProbe {
     this.cooldownSec = Math.max(0, this.cooldownSec - Math.max(0, dt));
     const force = Boolean(params?.force);
 
-    if (!force && this.cooldownSec > 0 && this.envRenderTarget) {
-      return this.envRenderTarget.texture;
+    if (!force && this.envRenderTarget) {
+      if (this.cooldownSec > 0) {
+        return this.envRenderTarget.texture;
+      }
+      const sig = this.computeAtmosphereSignature();
+      if (sig === this.lastAtmSignature) {
+        this.cooldownSec = this.intervalSec;
+        return this.envRenderTarget.texture;
+      }
     }
 
     return this.capture(renderer, scene, params);
@@ -380,7 +405,9 @@ export class CloudEnvironmentProbe {
 
     if (!this.pmrem) {
       this.pmrem = new THREE.PMREMGenerator(renderer);
-      this.pmrem.compileCubemapShader();
+      if (this.useCubeCamera) {
+        this.pmrem.compileCubemapShader();
+      }
     }
 
     const sourceScene = params?.probeScene ?? scene;
@@ -393,6 +420,8 @@ export class CloudEnvironmentProbe {
         : null;
 
     const prevFog = sourceScene.fog;
+    const prevShadowAutoUpdate = renderer.shadowMap.autoUpdate;
+    const prevToneMapping = renderer.toneMapping;
     if (filterObjects) {
       this.isolateCaptureObjects(sourceScene, filterObjects);
       sourceScene.fog = null;
@@ -400,6 +429,8 @@ export class CloudEnvironmentProbe {
 
     let nextRT: THREE.WebGLRenderTarget;
     try {
+      renderer.shadowMap.autoUpdate = false;
+      renderer.toneMapping = LOOK_SPEC.postProcessing.toneMapping;
       if (this.useCubeCamera) {
         if (!this.cubeRenderTarget || !this.cubeCamera) {
           this.cubeRenderTarget = new THREE.WebGLCubeRenderTarget(this.size, {
@@ -420,6 +451,8 @@ export class CloudEnvironmentProbe {
         });
       }
     } finally {
+      renderer.shadowMap.autoUpdate = prevShadowAutoUpdate;
+      renderer.toneMapping = prevToneMapping;
       if (filterObjects) {
         sourceScene.fog = prevFog;
         this.restoreCapturedObjects();
@@ -428,6 +461,7 @@ export class CloudEnvironmentProbe {
 
     this.envRenderTarget = nextRT;
     this.cooldownSec = this.intervalSec;
+    this.lastAtmSignature = this.computeAtmosphereSignature();
     scene.environment = nextRT.texture;
 
     if (prevRT && prevRT !== nextRT) {

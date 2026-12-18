@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LOOK_SPEC, normalizeMaterialTextureSpaces } from '../../core/PerfAndLookSpec';
 import { injectCloudShadowShader } from '../clouds/CloudWorldCoupling';
 import { applyWetAsphaltShader, type WetAsphaltUniforms } from '../../shaders/WetAsphaltShader';
 import {
@@ -114,17 +115,21 @@ export class HighwayRoadSystem {
     this.roadMaterial = new THREE.MeshPhysicalMaterial({
       map: this.textures.asphaltAlbedo,
       normalMap: this.textures.asphaltNormal,
-      normalScale: new THREE.Vector2(0.9, 0.9),
+      normalScale: new THREE.Vector2(
+        LOOK_SPEC.roadSurface.asphaltNormalScale,
+        LOOK_SPEC.roadSurface.asphaltNormalScale
+      ),
       roughnessMap: this.textures.asphaltRoughness,
-      roughness: 0.94,
+      roughness: 1.0, // roughnessMap encodes exact 0.76 dry aggregate & 0.52 tire-track contrast
       metalness: 0.04,
       clearcoat: 1.0,
       clearcoatRoughness: 0.08,
       reflectivity: 0.92,
-      envMapIntensity: 1.08,
+      envMapIntensity: 1.05,
     });
     this.wetUniforms = applyWetAsphaltShader(this.roadMaterial, this.textures.asphaltPuddleMask);
     injectCloudShadowShader(this.roadMaterial, 0.85);
+    normalizeMaterialTextureSpaces(this.roadMaterial);
 
     this.gravelMaterial = new THREE.MeshStandardMaterial({
       map: this.textures.gravelAlbedo,
@@ -139,6 +144,7 @@ export class HighwayRoadSystem {
       polygonOffsetUnits: -1,
     });
     injectCloudShadowShader(this.gravelMaterial, 0.88);
+    normalizeMaterialTextureSpaces(this.gravelMaterial);
 
     this.concreteMaterial = new THREE.MeshStandardMaterial({
       map: this.textures.concreteAlbedo,
@@ -149,6 +155,7 @@ export class HighwayRoadSystem {
       metalness: 0.04,
     });
     injectCloudShadowShader(this.concreteMaterial, 0.88);
+    normalizeMaterialTextureSpaces(this.concreteMaterial);
   }
 
   public onOriginShift(shift: THREE.Vector3): void {
@@ -219,8 +226,16 @@ export class HighwayRoadSystem {
     this.wetUniforms.uStreetlightFactor.value = uEnv.uNightFactor.value;
 
     const w = this.wetUniforms.uWetness.value;
-    this.roadMaterial.roughness = THREE.MathUtils.lerp(0.94, 0.86, w);
-    this.roadMaterial.normalScale.setScalar(THREE.MathUtils.lerp(0.9, 0.6, w));
+    const dryToWetRatio =
+      LOOK_SPEC.roadSurface.asphaltWetRoughness / LOOK_SPEC.roadSurface.asphaltDryRoughness;
+    this.roadMaterial.roughness = THREE.MathUtils.lerp(1.0, dryToWetRatio, w);
+    this.roadMaterial.normalScale.setScalar(
+      THREE.MathUtils.lerp(
+        LOOK_SPEC.roadSurface.asphaltNormalScale,
+        LOOK_SPEC.roadSurface.asphaltNormalScale * 0.72,
+        w
+      )
+    );
     this.roadMaterial.envMapIntensity = THREE.MathUtils.lerp(1.05, 1.65, w);
 
     // Convert cameraAbsZ -> forward coordinate u = -absZ

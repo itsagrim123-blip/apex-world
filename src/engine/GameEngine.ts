@@ -16,13 +16,16 @@ import {
   type PhotoModeSettings,
   type SavedCarBuild,
   type ScoreEventItem,
+  type ShadowResolution,
   type ShowroomCameraPreset,
+  type SurfaceType,
   type TelemetrySnapshot,
   type TimeOfDayPreset,
   type TuningConfig,
   type WheelTelemetry,
   type WorldSettings,
 } from '../types/sim';
+import { LOOK_SPEC, PERF_BUDGET } from '../core/PerfAndLookSpec';
 import { FloatingOrigin } from './FloatingOrigin';
 import { createProceduralTextures, type ProceduralTextureSet } from './ProceduralTextures';
 import {
@@ -70,6 +73,7 @@ import { LivingWorldDirector } from '../world/ambient/LivingWorldDirector';
 import { RoadEventsSystem } from '../world/ambient/RoadEventsSystem';
 import { chunkMemoryPool } from '../world/ChunkMemoryPool';
 import {
+  deviceProfileManager,
   getDeviceProfile,
   type DeviceProfileSnapshot,
   type TierBudget,
@@ -134,6 +138,11 @@ export class GameEngine {
   private readonly rendererOptimizer: RendererOptimizer;
   private readonly cullRoots: THREE.Object3D[] = [];
   private isRunningWanted = false;
+  private justResumed = false;
+  private envDirty = true;
+  private lastEnvBakeKey = '';
+  private lastEnvBiomeId: BiomeId = 'coastal';
+  private envBiomeCooldownSec = 0;
   private readonly unregisterVisibilityCbs: () => void;
 
   // Zero-allocation per-frame scratch math
@@ -141,8 +150,97 @@ export class GameEngine {
   private readonly tmpRight = new THREE.Vector3();
   private readonly tmpRel = new THREE.Vector3();
   private readonly tmpAbsCarPos = new THREE.Vector3();
+  private readonly tmpSpawnPos = new THREE.Vector3();
+  private readonly tmpShadowTarget = new THREE.Vector3();
+  private readonly tmpShadowLightDir = new THREE.Vector3();
   private readonly tmpEulerCar = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly tmpDrawSize = new THREE.Vector2();
+  private readonly waveImpulseScratchPool: WaveImpulse[] = Array.from({ length: 4 }, () => ({
+    absX: 0,
+    absZ: 0,
+    radiusM: 0.44,
+    strength: 0.1,
+  }));
+  private readonly minimapPointsScratch: MinimapSample[] = Array.from({ length: 19 }, () => ({
+    x: 0,
+    y: 0,
+  }));
+  private readonly freshFeedScratch: ScoreEventItem[] = [];
+  private readonly audioBuildOptsScratch = {
+    throttle: 0,
+    paused: false,
+    isWet: false,
+    isRaining: false,
+    rainIntensity: 0,
+    surface: 'dry_asphalt' as SurfaceType,
+  };
+  private readonly pausedAudioScratch = {
+    rpm: 850,
+    maxRpm: 8500,
+    throttle: 0,
+    gear: 0,
+    speedMs: 0,
+    turboPsi: 0,
+    nitrousActive: false,
+    maxTireSlip: 0,
+    isWet: false,
+    inTunnel: false,
+    isRaining: false,
+    rainIntensity: 0,
+    paused: true,
+  };
+  private readonly debugCamPosArr: [number, number, number] = [0, 0, 0];
+  private readonly debugCarPosArr: [number, number, number] = [0, 0, 0];
+  private readonly debugWorldOffsetArr: [number, number, number] = [0, 0, 0];
+  private readonly debugShowroomState: Record<string, unknown> = {
+    frame: 0,
+    inShowroom: true,
+    showroomPreset: 'hero',
+    bodyKit: 'factory',
+    rearWing: 'active_flush',
+    wheelStyle: 'multi_mesh',
+    paintColor: '#c8102e',
+    paintFinish: 'metallic',
+    canvasCount: 1,
+    glError: 0,
+  };
+  private readonly debugDriveState: Record<string, unknown> = {
+    frame: 0,
+    fps: 60,
+    camMode: 'chase',
+    camPos: null as unknown,
+    carPos: null as unknown,
+    worldOffset: null as unknown,
+    splineS: 0,
+    biome: 'coastal',
+    speedKmh: 0,
+    gear: 'N',
+    timeOfDay: 'golden_hour',
+    weather: 'clear',
+    paintColor: '#c8102e',
+    paintFinish: 'metallic',
+    resolvedTier: 'high',
+    mobileHudActive: false,
+    dynamicRenderScale: 1,
+    effectiveDpr: 1,
+    worldDrawCalls: 0,
+    rendererCalls: 0,
+    rendererTriangles: 0,
+    geometries: 0,
+    textures: 0,
+    natStats: null,
+    builtStats: null,
+    cloudStats: null,
+    livingStats: null,
+    roadEventStats: null,
+    waterDepthM: 0,
+    aquaplaneFactor: 0,
+    isSubmerged: false,
+    isHydroLocked: false,
+    trafficDrawCalls: 0,
+    canvasCount: 1,
+    glError: 0,
+  };
   private readonly trafficObstaclePool: TrafficObstacleInput[] = Array.from({ length: 28 }, () => ({
     position: new THREE.Vector3(),
     quaternion: new THREE.Quaternion(),
@@ -252,6 +350,12 @@ export class GameEngine {
   private unlockAudioHandler: () => void;
 
   constructor(private readonly container: HTMLElement) {
+    const initProfile = getDeviceProfile();
+    const initIsMobile =
+      initProfile.resolvedTier === 'mobile_balanced' ||
+      initProfile.resolvedTier === 'battery_saver';
+    const initPlatformBudget = initIsMobile ? PERF_BUDGET.mobile : PERF_BUDGET.desktop;
+
     // 1. WebGL2 Renderer with ACESFilmicToneMapping, SRGBColorSpace & PCFSoftShadowMap
     this.renderer = new THREE.WebGLRenderer({
       antialias: false, // Handled cleanly by SMAA in PostProcessingPipeline
@@ -259,7 +363,7 @@ export class GameEngine {
       preserveDrawingBuffer: true, // Enables crisp Photo Mode PNG capture
     });
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, initPlatformBudget.maxDpr));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.62;
@@ -295,11 +399,11 @@ export class GameEngine {
     this.clouds = new VolumetricCloudSystem({
       initialWidth: container.clientWidth || window.innerWidth,
       initialHeight: container.clientHeight || window.innerHeight,
-      maxSteps: 40,
+      maxSteps: initProfile.budget.cloudRaySteps,
     });
     this.scene.add(this.clouds.cloudCompositeMesh);
     this.cloudProbe = new CloudEnvironmentProbe({
-      intervalSec: 0.4,
+      intervalSec: 15.0,
       size: 128,
       far: 3000,
     });
@@ -352,8 +456,18 @@ export class GameEngine {
           cancelAnimationFrame(this.rafId);
           this.rafId = 0;
         }
+        this.lastFrameMs = 0;
+        this.fpsTimer = 0;
+        this.fpsFrames = 0;
+        this.telemetryTimer = 0;
+        this.sound.update(this.pausedAudioScratch);
       },
       () => {
+        this.justResumed = true;
+        this.lastFrameMs = performance.now();
+        this.fpsTimer = 0;
+        this.fpsFrames = 0;
+        this.telemetryTimer = 0;
         if (this.isRunningWanted && !this.rafId) {
           this.start();
         }
@@ -455,7 +569,6 @@ export class GameEngine {
     });
 
     // Place player on spline start & build initial chunks
-    const initProfile = getDeviceProfile();
     this.applyTierBudgetToSubsystems(initProfile.budget, initProfile);
     this.spawnCarAtSplineS(30);
     const initTel = this.physics.getTelemetry();
@@ -489,9 +602,8 @@ export class GameEngine {
 
     this.bindActions();
 
-    const drawSize = new THREE.Vector2();
-    this.renderer.getDrawingBufferSize(drawSize);
-    this.tireSpray.setViewportHeight(drawSize.y);
+    this.renderer.getDrawingBufferSize(this.tmpDrawSize);
+    this.tireSpray.setViewportHeight(this.tmpDrawSize.y);
 
     this.resizeHandler = () => {
       const w = this.container.clientWidth || window.innerWidth;
@@ -501,8 +613,8 @@ export class GameEngine {
       this.rendererOptimizer.setViewportSize(w, h);
       this.post.setSize(w, h);
       this.clouds.resize(w, h);
-      this.renderer.getDrawingBufferSize(drawSize);
-      this.tireSpray.setViewportHeight(drawSize.y);
+      this.renderer.getDrawingBufferSize(this.tmpDrawSize);
+      this.tireSpray.setViewportHeight(this.tmpDrawSize.y);
     };
     window.addEventListener('resize', this.resizeHandler);
 
@@ -512,8 +624,10 @@ export class GameEngine {
 
     this.post.applyGraphicsSettings(this.graphicsSettings);
     this.post.applyDeviceTierBudget(initProfile.budget);
-    this.sky.setShadowQuality(initProfile.budget.shadowMapSize, this.graphicsSettings.preset);
-    this.sky.sunLight.castShadow = initProfile.budget.shadowsEnabled && !initProfile.budget.contactShadowOnly;
+    this.applyTightShadowConfig(initProfile.budget);
+    this.stripNonShadowCasters(this.clouds.cloudCompositeMesh);
+    this.stripNonShadowCasters(this.contactShadow.group);
+    this.stripNonShadowCasters(this.scene);
 
     void this.initBlenderAssets();
   }
@@ -585,18 +699,81 @@ export class GameEngine {
     this.input.triggerAction(action);
   }
 
+  public markEnvironmentDirty(immediate = true): void {
+    this.envDirty = true;
+    if (immediate) {
+      this.envBiomeCooldownSec = 0;
+    }
+  }
+
+  private applyTightShadowConfig(
+    budget: TierBudget,
+    requestedMapSize: ShadowResolution = budget.shadowMapSize
+  ): void {
+    const isMobileTier = budget.tier === 'mobile_balanced' || budget.tier === 'battery_saver';
+    const platformBudget = isMobileTier ? PERF_BUDGET.mobile : PERF_BUDGET.desktop;
+    const clampedMapSize = Math.min(
+      requestedMapSize,
+      platformBudget.shadowMapSize
+    ) as ShadowResolution;
+    const frustumHalf = platformBudget.shadowFrustumHalfM;
+
+    this.sky.procedural.setShadowQuality(clampedMapSize, frustumHalf);
+    const shadow = this.sky.sunLight.shadow;
+    shadow.bias = LOOK_SPEC.shadows.bias;
+    shadow.normalBias = LOOK_SPEC.shadows.normalBias;
+    shadow.camera.near = LOOK_SPEC.shadows.near;
+    shadow.camera.far = LOOK_SPEC.shadows.far;
+    shadow.camera.left = -frustumHalf;
+    shadow.camera.right = frustumHalf;
+    shadow.camera.top = frustumHalf;
+    shadow.camera.bottom = -frustumHalf;
+    shadow.camera.updateProjectionMatrix();
+
+    this.sky.sunLight.castShadow = budget.shadowsEnabled && !budget.contactShadowOnly;
+  }
+
+  private stripNonShadowCasters(root: THREE.Object3D): void {
+    root.traverse((obj) => {
+      if ((obj as THREE.Points).isPoints || (obj as THREE.Line).isLine) {
+        obj.castShadow = false;
+        return;
+      }
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.castShadow) return;
+      const mat = mesh.material;
+      if (Array.isArray(mat)) {
+        let allTransparentNoAlphaTest = mat.length > 0;
+        for (let i = 0; i < mat.length; i++) {
+          const m = mat[i];
+          if (!m || !m.transparent || m.alphaTest > 0) {
+            allTransparentNoAlphaTest = false;
+            break;
+          }
+        }
+        if (allTransparentNoAlphaTest) {
+          mesh.castShadow = false;
+        }
+      } else if (mat && mat.transparent && !(mat.alphaTest > 0)) {
+        mesh.castShadow = false;
+      }
+    });
+  }
+
   private applyTierBudgetToSubsystems(
     budget: TierBudget,
     snapshot: DeviceProfileSnapshot
   ): void {
     const w = this.container.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280);
     const h = Math.max(1, this.container.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 720));
+    const isMobileTier = budget.tier === 'mobile_balanced' || budget.tier === 'battery_saver';
+    const platformBudget = isMobileTier ? PERF_BUDGET.mobile : PERF_BUDGET.desktop;
 
     this.graphicsSettings = {
       ...this.graphicsSettings,
       preset: budget.mappedGraphicsPreset,
-      shadowQuality: budget.shadowMapSize,
-      planarReflections: budget.planarReflections,
+      shadowQuality: Math.min(budget.shadowMapSize, platformBudget.shadowMapSize) as ShadowResolution,
+      planarReflections: budget.planarReflections && platformBudget.usePlanarSceneRerender,
       bokehDof: budget.dofEnabled,
       volumetricFog: budget.tier !== 'battery_saver',
       rainBeading: budget.tier !== 'battery_saver',
@@ -615,12 +792,11 @@ export class GameEngine {
       w,
       h
     );
-    this.sky.setShadowQuality(budget.shadowMapSize, budget.mappedGraphicsPreset);
-    this.sky.sunLight.castShadow = budget.shadowsEnabled && !budget.contactShadowOnly;
-    const isMobileTier = budget.tier === 'mobile_balanced' || budget.tier === 'battery_saver';
+    this.applyTightShadowConfig(budget);
     this.traffic.setMobileMode(isMobileTier);
     this.builtWorld.roadSystem.setMobileMode(isMobileTier);
     this.builtWorld.propsSystem.setMobileMode(isMobileTier);
+    this.builtWorld.landmarksSystem.setMobileMode(isMobileTier);
     this.naturalWorld.setMobileMode(isMobileTier);
     this.showroom?.applyQuality(budget.mappedGraphicsPreset);
     this.planarReflection.setResolutionScale(
@@ -637,9 +813,21 @@ export class GameEngine {
   }
 
   public updateGraphicsSettings(partial: Partial<GraphicsSettings>): void {
+    const activeBudget = getDeviceProfile().budget;
+    const isMobileTier =
+      activeBudget.tier === 'mobile_balanced' || activeBudget.tier === 'battery_saver';
+    const platformBudget = isMobileTier ? PERF_BUDGET.mobile : PERF_BUDGET.desktop;
+
+    const rawShadow = partial.shadowQuality ?? this.graphicsSettings.shadowQuality;
+    const clampedShadow = Math.min(rawShadow, platformBudget.shadowMapSize) as ShadowResolution;
     const next: GraphicsSettings = {
       ...this.graphicsSettings,
       ...partial,
+      shadowQuality: clampedShadow,
+      planarReflections:
+        (partial.planarReflections ?? this.graphicsSettings.planarReflections) &&
+        activeBudget.planarReflections &&
+        platformBudget.usePlanarSceneRerender,
       renderScale:
         partial.renderScale !== undefined
           ? THREE.MathUtils.clamp(partial.renderScale, 0.75, 2.0)
@@ -651,28 +839,19 @@ export class GameEngine {
       graphics: next.preset,
       colorLut: next.colorLut,
     };
+    deviceProfileManager.setDynamicScalerEnabled(next.auto60FpsScaler);
     this.rendererOptimizer.setUserRenderScale(next.renderScale);
-    const activeBudget = getDeviceProfile().budget;
     this.post.applyGraphicsSettings(next);
     this.post.applyDeviceTierBudget(activeBudget);
-    this.sky.setShadowQuality(
-      activeBudget.tier === 'mobile_balanced' || activeBudget.tier === 'battery_saver'
-        ? activeBudget.shadowMapSize
-        : next.shadowQuality,
-      next.preset
-    );
-    this.sky.sunLight.castShadow = activeBudget.shadowsEnabled && !activeBudget.contactShadowOnly;
+    this.applyTightShadowConfig(activeBudget, clampedShadow);
     this.clouds.applyDeviceBudget(
       activeBudget.cloudEnabled,
       activeBudget.cloudFboScale,
       activeBudget.cloudRaySteps > 0
-        ? activeBudget.tier === 'mobile_balanced'
-          ? activeBudget.cloudRaySteps
-          : next.preset === 'ultra'
-            ? 48
-            : next.preset === 'high'
-              ? 40
-              : 32
+        ? Math.min(
+            activeBudget.cloudRaySteps,
+            next.preset === 'performance' ? 16 : activeBudget.cloudRaySteps
+          )
         : 0
     );
     this.showroom?.applyQuality(next.preset);
@@ -999,6 +1178,9 @@ export class GameEngine {
 
   public updateWorldSettings(partial: Partial<WorldSettings>): void {
     const prevQuality = this.worldSettings.graphics;
+    const prevTod = this.worldSettings.timeOfDay;
+    const prevWeather = this.worldSettings.weather;
+    const prevRain = this.worldSettings.rainIntensity;
     this.worldSettings = { ...this.worldSettings, ...partial };
     if (partial.graphics && partial.graphics !== prevQuality) {
       this.selectGraphicsPreset(partial.graphics);
@@ -1011,6 +1193,13 @@ export class GameEngine {
         timeOfDay: partial.timeOfDay,
         inShowroom: this.showroomOpen,
       });
+    }
+    if (
+      this.worldSettings.timeOfDay !== prevTod ||
+      this.worldSettings.weather !== prevWeather ||
+      Math.abs(this.worldSettings.rainIntensity - prevRain) > 0.05
+    ) {
+      this.markEnvironmentDirty(true);
     }
     this.sound.setMutedAndVolume(this.worldSettings.soundMuted, this.worldSettings.masterVolume);
     this.onSettingsChangedCb?.(this.tuning, this.worldSettings);
@@ -1051,6 +1240,23 @@ export class GameEngine {
       !this.graphicsSettings.eyeAdaptation,
       this.cameraRig.camera.position
     );
+
+    // Keep the directional shadow frustum tightly centered on the player car (texel-snapped)
+    const activeTier = getDeviceProfile().resolvedTier;
+    const isMobileTier = activeTier === 'mobile_balanced' || activeTier === 'battery_saver';
+    const frustumHalf = isMobileTier
+      ? PERF_BUDGET.mobile.shadowFrustumHalfM
+      : PERF_BUDGET.desktop.shadowFrustumHalfM;
+    const unitsPerTexel = (frustumHalf * 2) / Math.max(1, this.sky.sunLight.shadow.mapSize.x);
+    const snapX = Math.round(tel.position.x / unitsPerTexel) * unitsPerTexel;
+    const snapZ = Math.round(tel.position.z / unitsPerTexel) * unitsPerTexel;
+    this.tmpShadowTarget.set(snapX, tel.position.y, snapZ);
+    this.tmpShadowLightDir
+      .copy(this.sky.sunLight.position)
+      .sub(this.sky.sunLight.target.position);
+    this.sky.sunLight.target.position.copy(this.tmpShadowTarget);
+    this.sky.sunLight.position.copy(this.tmpShadowTarget).add(this.tmpShadowLightDir);
+
     const windSpeedBase =
       biomeW.coastal * 0.62 +
       biomeW.alpine * 0.48 +
@@ -1080,11 +1286,28 @@ export class GameEngine {
       cloudDensity: isRaining ? 0.96 : 0.85,
     });
     if (!this.showroomOpen) {
-      this.cloudProbe.update(dt, {
-        renderer: this.renderer,
-        scene: this.scene,
-        probeScene: this.sky.procedural.getEnvironmentProbeScene(),
-      });
+      const envKey = `${this.worldSettings.timeOfDay}|${this.worldSettings.weather}|${Math.round(rainFactor * 4)}`;
+      if (envKey !== this.lastEnvBakeKey) {
+        this.envDirty = true;
+        this.envBiomeCooldownSec = 0;
+      } else if (biomeW.primaryId !== this.lastEnvBiomeId && this.envBiomeCooldownSec <= 0) {
+        this.envDirty = true;
+      }
+      this.envBiomeCooldownSec = Math.max(0, this.envBiomeCooldownSec - Math.max(0, dt));
+
+      const hasEnvTex = this.cloudProbe.getEnvironmentTexture() !== null;
+      if (
+        !hasEnvTex ||
+        (this.envDirty && (this.envBiomeCooldownSec <= 0 || envKey !== this.lastEnvBakeKey))
+      ) {
+        this.cloudProbe.capture(this.renderer, this.scene, {
+          probeScene: this.sky.procedural.getEnvironmentProbeScene(),
+        });
+        this.lastEnvBakeKey = envKey;
+        this.lastEnvBiomeId = biomeW.primaryId;
+        this.envDirty = false;
+        this.envBiomeCooldownSec = 15.0;
+      }
     }
   }
 
@@ -1118,7 +1341,7 @@ export class GameEngine {
         this.roadEvents.reset();
         this.surfaceReactionFX.reset();
         this.interactiveWaves.reset(this.renderer);
-        this.cloudProbe.reset();
+        this.markEnvironmentDirty(true);
         this.traffic.resetAround(telAfter.splineS);
         this.syncSkyAndWorldUniforms(0.016);
         const snapJump = getDeviceProfile();
@@ -1297,6 +1520,7 @@ export class GameEngine {
     this.builtWorld.landmarksSystem.upgradeWithBlenderAssets(registry);
     this.roadEvents.upgradeWithBlenderAssets(registry);
     this.modularKit?.apply(this.customization, this.tuning.rideHeightOffset);
+    this.stripNonShadowCasters(this.scene);
 
     const curS = this.physics.getTelemetry().splineS;
     this.traffic.resetAround(curS);
@@ -1310,6 +1534,7 @@ export class GameEngine {
     }
     this.customCar = loaded;
     this.supercar.setCustomModel(loaded.group);
+    this.stripNonShadowCasters(loaded.group);
     this.emitTelemetryNow();
     return loaded.name;
   }
@@ -1330,7 +1555,7 @@ export class GameEngine {
   private spawnCarAtSplineS(s: number, speedMs = 0): void {
     this.spline.ensureAhead(s + 900);
     const sp = this.spline.sampleAtS(s);
-    const lanePos = sp.pos.clone().addScaledVector(sp.right, 2.2);
+    const lanePos = this.tmpSpawnPos.copy(sp.pos).addScaledVector(sp.right, 2.2);
     this.roadColliders.update(lanePos, this.floatingOrigin.worldOffset);
     this.physics.resetAtSplinePose(
       lanePos,
@@ -1411,15 +1636,25 @@ export class GameEngine {
 
   public start(): void {
     this.isRunningWanted = true;
-    if (this.rafId || this.rendererOptimizer.isPaused()) return;
+    const isHiddenNow = typeof document !== 'undefined' && document.hidden;
+    if (this.rafId || this.rendererOptimizer.isPaused() || isHiddenNow) return;
     this.lastFrameMs = performance.now();
     const tick = (nowMs: number) => {
-      if (this.rendererOptimizer.isPaused()) {
+      const hidden = typeof document !== 'undefined' && document.hidden;
+      if (this.rendererOptimizer.isPaused() || hidden) {
         this.rafId = 0;
+        this.lastFrameMs = 0;
         return;
       }
       this.rafId = requestAnimationFrame(tick);
-      const frameDeltaMs = Math.max(0.5, nowMs - this.lastFrameMs);
+
+      let frameDeltaMs: number;
+      if (this.justResumed || this.lastFrameMs <= 0) {
+        this.justResumed = false;
+        frameDeltaMs = 16.67;
+      } else {
+        frameDeltaMs = Math.max(0.5, nowMs - this.lastFrameMs);
+      }
       const rawDt = Math.min(0.05, frameDeltaMs / 1000);
       this.lastFrameMs = nowMs;
 
@@ -1444,21 +1679,7 @@ export class GameEngine {
     this.realTimeSec += dt;
 
     if (this.showroomOpen && this.showroom) {
-      this.sound.update({
-        rpm: 850,
-        maxRpm: 8500,
-        throttle: 0,
-        gear: 0,
-        speedMs: 0,
-        turboPsi: 0,
-        nitrousActive: false,
-        maxTireSlip: 0,
-        isWet: false,
-        inTunnel: false,
-        isRaining: false,
-        rainIntensity: 0,
-        paused: true,
-      });
+      this.sound.update(this.pausedAudioScratch);
 
       this.supercar.root.position.copy(this.showroom.carOrigin);
       this.supercar.root.quaternion.identity();
@@ -1488,18 +1709,19 @@ export class GameEngine {
       this.post.render(this.showroom.scene, this.showroom.camera, dt, false, false, 0);
       this.renderFrameCount++;
 
-      (window as unknown as Record<string, unknown>).__APEX_DEBUG__ = {
-        frame: this.renderFrameCount,
-        inShowroom: true,
-        showroomPreset: this.showroomPreset,
-        bodyKit: this.customization.bodyKit,
-        rearWing: this.customization.rearWing,
-        wheelStyle: this.customization.wheelStyle,
-        paintColor: this.customization.paintColor,
-        paintFinish: this.customization.paintFinish,
-        canvasCount: document.querySelectorAll('canvas').length,
-        glError: this.renderer.getContext().getError(),
-      };
+      const dbgShowroom = this.debugShowroomState;
+      dbgShowroom.frame = this.renderFrameCount;
+      dbgShowroom.showroomPreset = this.showroomPreset;
+      dbgShowroom.bodyKit = this.customization.bodyKit;
+      dbgShowroom.rearWing = this.customization.rearWing;
+      dbgShowroom.wheelStyle = this.customization.wheelStyle;
+      dbgShowroom.paintColor = this.customization.paintColor;
+      dbgShowroom.paintFinish = this.customization.paintFinish;
+      if (this.debugEnabled && this.renderFrameCount % 30 === 0) {
+        dbgShowroom.canvasCount = document.querySelectorAll('canvas').length;
+        dbgShowroom.glError = this.renderer.getContext().getError();
+      }
+      (window as unknown as Record<string, unknown>).__APEX_DEBUG__ = dbgShowroom;
 
       this.telemetryTimer += dt;
       if (this.telemetryTimer >= 0.033) {
@@ -1516,20 +1738,22 @@ export class GameEngine {
       const curTel = this.physics.getTelemetry();
       const rawInputs = this.input.sample(dt, curTel.speedMps);
       const launchGated = this.modeManager.isLaunchGated();
-      const inputs = launchGated
-        ? { ...rawInputs, throttle: 0, brake: 1, handbrake: true, nitrous: false, steer: 0 }
-        : rawInputs;
-      this.lastThrottle = inputs.throttle;
-      this.lastBrake = inputs.brake;
-      this.lastSteering = inputs.steer;
-      this.lastHandbrake = inputs.handbrake;
+      const throttleIn = launchGated ? 0 : rawInputs.throttle;
+      const brakeIn = launchGated ? 1 : rawInputs.brake;
+      const steerIn = launchGated ? 0 : rawInputs.steer;
+      const handbrakeIn = launchGated ? true : rawInputs.handbrake;
+      const nitrousIn = launchGated ? false : rawInputs.nitrous;
+      this.lastThrottle = throttleIn;
+      this.lastBrake = brakeIn;
+      this.lastSteering = steerIn;
+      this.lastHandbrake = handbrakeIn;
 
-      this.vehicleInputScratch.throttle = inputs.throttle;
-      this.vehicleInputScratch.brake = inputs.brake;
-      this.vehicleInputScratch.steer = inputs.steer;
-      this.vehicleInputScratch.handbrake = inputs.handbrake;
-      this.vehicleInputScratch.nitro = inputs.nitrous;
-      this.vehicleInputScratch.reset = Boolean(inputs.reset);
+      this.vehicleInputScratch.throttle = throttleIn;
+      this.vehicleInputScratch.brake = brakeIn;
+      this.vehicleInputScratch.steer = steerIn;
+      this.vehicleInputScratch.handbrake = handbrakeIn;
+      this.vehicleInputScratch.nitro = nitrousIn;
+      this.vehicleInputScratch.reset = Boolean(rawInputs.reset);
 
       // Sync road corridor colliders + kinematic NPC obstacle boxes before stepping cannon-es world
       this.roadColliders.update(curTel.position, this.floatingOrigin.worldOffset);
@@ -1763,8 +1987,8 @@ export class GameEngine {
         telemetry: tel,
         tuning: this.tuning,
         customization: this.customization,
-        steerInput: inputs.steer,
-        brakeInput: inputs.brake,
+        steerInput: steerIn,
+        brakeInput: brakeIn,
         headlightsOn: headlightsActive,
         nightFactor,
         rainFactor,
@@ -1785,12 +2009,12 @@ export class GameEngine {
         for (let wi = 0; wi < 4 && this.frameWaveImpulses.length < 24; wi++) {
           const wt = syncedWheels[wi];
           if (wt.grounded && wt.surface === 'wet_asphalt') {
-            this.frameWaveImpulses.push({
-              absX: wt.contactX + wOff.x,
-              absZ: wt.contactZ + wOff.z,
-              radiusM: 0.44,
-              strength: THREE.MathUtils.clamp(0.06 + tel.speedMps * 0.0042, 0.06, 0.24),
-            });
+            const imp = this.waveImpulseScratchPool[wi];
+            imp.absX = wt.contactX + wOff.x;
+            imp.absZ = wt.contactZ + wOff.z;
+            imp.radiusM = 0.44;
+            imp.strength = THREE.MathUtils.clamp(0.06 + tel.speedMps * 0.0042, 0.06, 0.24);
+            this.frameWaveImpulses.push(imp);
           }
         }
       }
@@ -1837,17 +2061,16 @@ export class GameEngine {
       });
 
       // Audio synthesizer frame update
+      this.audioBuildOptsScratch.throttle = throttleIn;
+      this.audioBuildOptsScratch.paused = false;
+      this.audioBuildOptsScratch.isWet = isRaining && !tel.inTunnel;
+      this.audioBuildOptsScratch.isRaining = isRaining;
+      this.audioBuildOptsScratch.rainIntensity = this.worldSettings.rainIntensity;
+      this.audioBuildOptsScratch.surface = tel.primarySurface;
       buildAudioFrameInput(
         tel,
         dtOut,
-        {
-          throttle: inputs.throttle,
-          paused: false,
-          isWet: isRaining && !tel.inTunnel,
-          isRaining,
-          rainIntensity: this.worldSettings.rainIntensity,
-          surface: tel.primarySurface,
-        },
+        this.audioBuildOptsScratch,
         this.audioFrameScratch
       );
       this.sound.update(this.audioFrameScratch);
@@ -1866,21 +2089,7 @@ export class GameEngine {
     } else {
       // Photo mode paused audio silence + live hero pose / aperture / weather updates
       const telPhoto = this.physics.getTelemetry();
-      this.sound.update({
-        rpm: 850,
-        maxRpm: 8500,
-        throttle: 0,
-        gear: 0,
-        speedMs: 0,
-        turboPsi: 0,
-        nitrousActive: false,
-        maxTireSlip: 0,
-        isWet: false,
-        inTunnel: false,
-        isRaining: false,
-        rainIntensity: 0,
-        paused: true,
-      });
+      this.sound.update(this.pausedAudioScratch);
 
       this.syncSkyAndWorldUniforms(dt);
       this.builtWorld.update(
@@ -1966,8 +2175,17 @@ export class GameEngine {
       sceneFog: this.sky.fog,
     });
 
+    const isMobileTierNow =
+      devProfile.resolvedTier === 'mobile_balanced' ||
+      devProfile.resolvedTier === 'battery_saver';
+    const platformBudgetNow = isMobileTierNow ? PERF_BUDGET.mobile : PERF_BUDGET.desktop;
     const roadWetnessNow = this.builtWorld.wetUniforms.uWetness.value;
-    if (this.graphicsSettings.planarReflections && roadWetnessNow > 0.02) {
+    if (
+      platformBudgetNow.usePlanarSceneRerender &&
+      devProfile.budget.planarReflections &&
+      this.graphicsSettings.planarReflections &&
+      roadWetnessNow > 0.02
+    ) {
       const roadSampleNow = this.spline.sampleAtS(telNow.splineS);
       this.reflectionHideObjs.length = 0;
       collectMeshesByMaterial(
@@ -2044,50 +2262,63 @@ export class GameEngine {
       natStats.totalNaturalDrawCalls + builtStats.totalBuiltWorldDrawCalls + trafficDc;
     const perfMetrics = this.rendererOptimizer.getMetrics();
 
-    (window as unknown as Record<string, unknown>).__APEX_DEBUG__ = {
-      frame: this.renderFrameCount,
-      fps: Number(this.currentFps.toFixed(1)),
-      camMode: this.cameraCtrl.getCameraModeForTelemetry(),
-      camPos: this.cameraRig.camera.position.toArray().map((n) => Number(n.toFixed(2))),
-      carPos: telNow.position.toArray().map((n) => Number(n.toFixed(2))),
-      worldOffset: this.floatingOrigin.worldOffset.toArray().map((n) => Number(n.toFixed(1))),
-      splineS: Number(telNow.splineS.toFixed(1)),
-      biome: natStats.biomePrimary,
-      speedKmh: Number(telNow.speedKmh.toFixed(1)),
-      gear: telNow.gearLabel,
-      timeOfDay: this.worldSettings.timeOfDay,
-      weather: this.worldSettings.weather,
-      paintColor: this.tuning.paintColor,
-      paintFinish: this.tuning.paintFinish,
-      resolvedTier: devProfile.resolvedTier,
-      mobileHudActive: devProfile.isMobileHudActive,
-      dynamicRenderScale: devProfile.dynamicRenderScale,
-      effectiveDpr: this.renderer.getPixelRatio(),
-      worldDrawCalls,
-      rendererCalls: this.renderer.info.render.calls,
-      rendererTriangles: this.renderer.info.render.triangles,
-      geometries: this.renderer.info.memory.geometries,
-      textures: this.renderer.info.memory.textures,
-      natStats,
-      builtStats,
-      cloudStats,
-      livingStats,
-      roadEventStats,
-      waterDepthM: Number((telNow.waterDepthM ?? 0).toFixed(2)),
-      aquaplaneFactor: Number((telNow.aquaplaneFactor ?? 0).toFixed(2)),
-      isSubmerged: telNow.isWaterSubmerged ?? false,
-      isHydroLocked: telNow.isHydroLocked ?? false,
-      trafficDrawCalls: trafficDc,
-      canvasCount: document.querySelectorAll('canvas').length,
-      glError: this.renderer.getContext().getError(),
-    };
+    const camPos = this.cameraRig.camera.position;
+    this.debugCamPosArr[0] = Math.round(camPos.x * 100) * 0.01;
+    this.debugCamPosArr[1] = Math.round(camPos.y * 100) * 0.01;
+    this.debugCamPosArr[2] = Math.round(camPos.z * 100) * 0.01;
+    this.debugCarPosArr[0] = Math.round(telNow.position.x * 100) * 0.01;
+    this.debugCarPosArr[1] = Math.round(telNow.position.y * 100) * 0.01;
+    this.debugCarPosArr[2] = Math.round(telNow.position.z * 100) * 0.01;
+    this.debugWorldOffsetArr[0] = Math.round(this.floatingOrigin.worldOffset.x * 10) * 0.1;
+    this.debugWorldOffsetArr[1] = Math.round(this.floatingOrigin.worldOffset.y * 10) * 0.1;
+    this.debugWorldOffsetArr[2] = Math.round(this.floatingOrigin.worldOffset.z * 10) * 0.1;
+
+    const dbgDrive = this.debugDriveState;
+    dbgDrive.frame = this.renderFrameCount;
+    dbgDrive.fps = Math.round(this.currentFps * 10) * 0.1;
+    dbgDrive.camMode = this.cameraCtrl.getCameraModeForTelemetry();
+    dbgDrive.camPos = this.debugCamPosArr;
+    dbgDrive.carPos = this.debugCarPosArr;
+    dbgDrive.worldOffset = this.debugWorldOffsetArr;
+    dbgDrive.splineS = Math.round(telNow.splineS * 10) * 0.1;
+    dbgDrive.biome = natStats.biomePrimary;
+    dbgDrive.speedKmh = Math.round(telNow.speedKmh * 10) * 0.1;
+    dbgDrive.gear = telNow.gearLabel;
+    dbgDrive.timeOfDay = this.worldSettings.timeOfDay;
+    dbgDrive.weather = this.worldSettings.weather;
+    dbgDrive.paintColor = this.tuning.paintColor;
+    dbgDrive.paintFinish = this.tuning.paintFinish;
+    dbgDrive.resolvedTier = devProfile.resolvedTier;
+    dbgDrive.mobileHudActive = devProfile.isMobileHudActive;
+    dbgDrive.dynamicRenderScale = devProfile.dynamicRenderScale;
+    dbgDrive.effectiveDpr = this.renderer.getPixelRatio();
+    dbgDrive.worldDrawCalls = worldDrawCalls;
+    dbgDrive.rendererCalls = this.renderer.info.render.calls;
+    dbgDrive.rendererTriangles = this.renderer.info.render.triangles;
+    dbgDrive.geometries = this.renderer.info.memory.geometries;
+    dbgDrive.textures = this.renderer.info.memory.textures;
+    dbgDrive.natStats = natStats;
+    dbgDrive.builtStats = builtStats;
+    dbgDrive.cloudStats = cloudStats;
+    dbgDrive.livingStats = livingStats;
+    dbgDrive.roadEventStats = roadEventStats;
+    dbgDrive.waterDepthM = Math.round((telNow.waterDepthM ?? 0) * 100) * 0.01;
+    dbgDrive.aquaplaneFactor = Math.round((telNow.aquaplaneFactor ?? 0) * 100) * 0.01;
+    dbgDrive.isSubmerged = telNow.isWaterSubmerged ?? false;
+    dbgDrive.isHydroLocked = telNow.isHydroLocked ?? false;
+    dbgDrive.trafficDrawCalls = trafficDc;
+    if (this.debugEnabled && this.renderFrameCount % 30 === 0) {
+      dbgDrive.canvasCount = document.querySelectorAll('canvas').length;
+      dbgDrive.glError = this.renderer.getContext().getError();
+    }
+    (window as unknown as Record<string, unknown>).__APEX_DEBUG__ = dbgDrive;
 
     if (this.debugHudEl && this.renderFrameCount % 6 === 0) {
-      const glErr = this.renderer.getContext().getError();
+      const glErr = dbgDrive.glError;
       const pitchDeg = (telNow.pitchRad * 57.2958).toFixed(1);
       const rollDeg = (telNow.rollRad * 57.2958).toFixed(1);
       this.debugHudEl.textContent =
-        `FPS:${this.currentFps.toFixed(0)} (${perfMetrics.frameMs.toFixed(1)}ms) | Tier:${devProfile.resolvedTier} DPR:${this.renderer.getPixelRatio().toFixed(2)} | GLDraws:${this.renderer.info.render.calls} WorldDC:${worldDrawCalls} | Pos(${telNow.position.x.toFixed(1)},${telNow.position.y.toFixed(2)},${telNow.position.z.toFixed(1)}) PR(${pitchDeg},${rollDeg}) S:${telNow.splineS.toFixed(1)} | GL:${glErr}`;
+        `FPS:${this.currentFps.toFixed(0)} (${perfMetrics.frameMs.toFixed(1)}ms) | Tier:${devProfile.resolvedTier} DPR:${this.renderer.getPixelRatio().toFixed(2)} | GLDraws:${this.renderer.info.render.calls} Tris:${this.renderer.info.render.triangles} WorldDC:${worldDrawCalls} | Pos(${telNow.position.x.toFixed(1)},${telNow.position.y.toFixed(2)},${telNow.position.z.toFixed(1)}) PR(${pitchDeg},${rollDeg}) S:${telNow.splineS.toFixed(1)} | Geos:${this.renderer.info.memory.geometries} Tex:${this.renderer.info.memory.textures} GL:${glErr}`;
     }
 
     // Emit HUD telemetry at ~30Hz
@@ -2099,7 +2330,7 @@ export class GameEngine {
   }
 
   private buildMinimapPoints(): MinimapSample[] {
-    const pts: MinimapSample[] = [];
+    const pts = this.minimapPointsScratch;
     const tel = this.physics.getTelemetry();
     this.tmpFwd.set(0, 0, -1).applyQuaternion(tel.quaternion);
     this.tmpRight.set(1, 0, 0).applyQuaternion(tel.quaternion);
@@ -2107,10 +2338,9 @@ export class GameEngine {
     for (let i = 0; i <= 18; i++) {
       const sp = this.spline.sampleAtS(startS + i * 16);
       this.tmpRel.copy(sp.pos).sub(tel.position);
-      pts.push({
-        x: THREE.MathUtils.clamp(this.tmpRel.dot(this.tmpRight) / 140, -1, 1),
-        y: THREE.MathUtils.clamp(this.tmpRel.dot(this.tmpFwd) / 220, -1, 1),
-      });
+      const sample = pts[i];
+      sample.x = THREE.MathUtils.clamp(this.tmpRel.dot(this.tmpRight) / 140, -1, 1);
+      sample.y = THREE.MathUtils.clamp(this.tmpRel.dot(this.tmpFwd) / 220, -1, 1);
     }
     return pts;
   }
@@ -2124,7 +2354,14 @@ export class GameEngine {
     const biome = sampleBiomeBlend(tel.splineS);
 
     const now = performance.now();
-    const freshFeed = this.eventFeed.filter((e) => now - e.timestamp < 3600);
+    this.freshFeedScratch.length = 0;
+    for (let i = 0; i < this.eventFeed.length; i++) {
+      const ev = this.eventFeed[i];
+      if (now - ev.timestamp < 3600) {
+        this.freshFeedScratch.push(ev);
+      }
+    }
+    const freshFeed = this.freshFeedScratch;
 
     this.onTelemetryCb({
       speedMs: tel.speedMps,

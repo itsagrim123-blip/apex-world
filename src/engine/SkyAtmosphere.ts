@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LOOK_SPEC, PERF_BUDGET } from '../core/PerfAndLookSpec';
 import type { GraphicsPreset, ShadowResolution, TimeOfDayPreset, WeatherMode } from '../types/sim';
 import { evaluateSunCloudTransmission } from '../world/clouds/CloudWorldCoupling';
 import { WorldEnvironmentState } from '../world/WorldEnvironmentState';
@@ -56,6 +57,8 @@ export class SkyAtmosphere {
     this.scene.fog = this.fog;
 
     this.lastState = computeAtmosphereState('golden_hour', 0, tmpBiomeWeights);
+    this.nightFactor = this.lastState.nightFactor;
+    this.setShadowQuality(LOOK_SPEC.shadows.mapSizeDesktop as ShadowResolution, 'high');
   }
 
   public getNightFactor(): number {
@@ -71,14 +74,24 @@ export class SkyAtmosphere {
   }
 
   public applyQuality(preset: GraphicsPreset): void {
-    const mapSize: ShadowResolution =
-      preset === 'ultra' ? 4096 : preset === 'high' || preset === 'balanced' ? 2048 : 1024;
+    const isMobile = preset === 'performance' || preset === 'balanced';
+    const mapSize = (isMobile
+      ? LOOK_SPEC.shadows.mapSizeMobile
+      : LOOK_SPEC.shadows.mapSizeDesktop) as ShadowResolution;
     this.setShadowQuality(mapSize, preset);
   }
 
   public setShadowQuality(mapSize: ShadowResolution, preset: GraphicsPreset = 'high'): void {
-    const frustumHalf = preset === 'performance' ? 36 : preset === 'ultra' ? 48 : 44;
-    this.procedural.setShadowQuality(mapSize, frustumHalf);
+    const isMobile = preset === 'performance' || preset === 'balanced';
+    const frustumHalf = isMobile
+      ? PERF_BUDGET.mobile.shadowFrustumHalfM
+      : LOOK_SPEC.shadows.frustumHalfM;
+    const clampedMapSize = THREE.MathUtils.clamp(
+      mapSize,
+      LOOK_SPEC.shadows.mapSizeMobile,
+      LOOK_SPEC.shadows.mapSizeDesktop
+    ) as ShadowResolution;
+    this.procedural.setShadowQuality(clampedMapSize, frustumHalf);
   }
 
   public onOriginShift(shift: THREE.Vector3): void {

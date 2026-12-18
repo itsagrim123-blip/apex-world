@@ -10,6 +10,7 @@ import {
   SMAAPreset,
   VignetteEffect,
 } from 'postprocessing';
+import { LOOK_SPEC, PERF_BUDGET } from '../../core/PerfAndLookSpec';
 import { ShowroomStudio } from '../../garage/ShowroomStudio';
 import { SpeedRainEffect } from '../../shaders/SpeedRainEffect';
 import {
@@ -48,7 +49,7 @@ export const GRAPHICS_PRESET_DEFAULTS: Record<GraphicsPreset, GraphicsSettings> 
     eyeAdaptation: true,
     auto60FpsScaler: true,
     shadowQuality: 4096,
-    renderScale: 1.5,
+    renderScale: 1.25,
     colorLut: 'natural_filmic',
   },
   high: {
@@ -62,7 +63,7 @@ export const GRAPHICS_PRESET_DEFAULTS: Record<GraphicsPreset, GraphicsSettings> 
     eyeAdaptation: true,
     auto60FpsScaler: true,
     shadowQuality: 2048,
-    renderScale: 1.25,
+    renderScale: 1.0,
     colorLut: 'natural_filmic',
   },
   balanced: {
@@ -96,12 +97,12 @@ export const GRAPHICS_PRESET_DEFAULTS: Record<GraphicsPreset, GraphicsSettings> 
 };
 
 const TIME_EXPOSURE_TARGETS: Record<TimeOfDayPreset, number> = {
-  golden_hour: 0.52,
-  high_noon: 0.48,
-  retro_sunset: 0.62,
-  overcast_mist: 0.58,
-  deep_dusk: 0.68,
-  midnight_neon: 0.85,
+  golden_hour: LOOK_SPEC.postProcessing.toneMappingExposure,
+  high_noon: 0.88,
+  retro_sunset: 1.04,
+  overcast_mist: 1.0,
+  deep_dusk: 1.12,
+  midnight_neon: 1.28,
 };
 
 export interface OpticalPipelineUpdateInput {
@@ -156,6 +157,7 @@ export class FilmicOpticalPipeline {
   private readonly caOffset = new THREE.Vector2(0, 0);
   private readonly tmpSizeVec = new THREE.Vector2();
   private enabled = true;
+  private activeTier: TierBudget['tier'] | null = null;
   private tierAllowSmaa = true;
   private tierAllowDof = true;
   private tierAllowBloom = true;
@@ -167,8 +169,8 @@ export class FilmicOpticalPipeline {
 
   // Eye adaptation state
   private adaptedLuminance = 1.0;
-  private currentExposure = 0.56;
-  private lastCapturedBaseExposure = 0.56;
+  private currentExposure: number = LOOK_SPEC.postProcessing.toneMappingExposure;
+  private lastCapturedBaseExposure: number = LOOK_SPEC.postProcessing.toneMappingExposure;
   private lastWrittenExposure: number | null = null;
   private prevInTunnel = false;
   private lastInTunnel = false;
@@ -223,20 +225,22 @@ export class FilmicOpticalPipeline {
       modulationOffset: 0.25,
     });
 
+    this.renderer.toneMapping = LOOK_SPEC.postProcessing.toneMapping;
+
     this.bloom = new BloomEffect({
       mipmapBlur: true,
-      resolutionScale: 0.5,
-      luminanceThreshold: 1.18,
-      luminanceSmoothing: 0.16,
-      intensity: 0.78,
-      radius: 0.62,
-      levels: 6,
+      resolutionScale: PERF_BUDGET.desktop.useHalfResBloom ? 0.5 : 1.0,
+      luminanceThreshold: LOOK_SPEC.postProcessing.bloomLuminanceThreshold,
+      luminanceSmoothing: 0.12,
+      intensity: LOOK_SPEC.postProcessing.bloomIntensity,
+      radius: LOOK_SPEC.postProcessing.bloomRadius,
+      levels: 5,
     });
 
     this.vignette = new VignetteEffect({
       eskil: false,
-      offset: 0.34,
-      darkness: 0.45,
+      offset: LOOK_SPEC.postProcessing.vignetteOffset,
+      darkness: LOOK_SPEC.postProcessing.vignetteDarkness,
     });
 
     this.filmicGrade = new FilmicGradeEffect();
@@ -253,7 +257,7 @@ export class FilmicOpticalPipeline {
     this.speedRainPass.enabled = false;
 
     this.anamorphicPass = new EffectPass(camera, this.anamorphicGlare);
-    this.anamorphicPass.enabled = true;
+    this.anamorphicPass.enabled = false;
 
     this.chromaticPass = new EffectPass(camera, this.chromatic);
     this.chromaticPass.enabled = false;
@@ -306,7 +310,18 @@ export class FilmicOpticalPipeline {
   }
 
   private syncTerminalPassRouting(): void {
-    if (this.tierAllowSmaa) {
+    const activeDpr = Math.max(this.renderer.getPixelRatio(), this.appliedRenderScale);
+    const isMobileOrBattery =
+      this.activeTier === 'mobile_balanced' || this.activeTier === 'battery_saver';
+    const perfBudget = isMobileOrBattery ? PERF_BUDGET.mobile : PERF_BUDGET.desktop;
+    const allowSmaa =
+      this.tierAllowSmaa &&
+      perfBudget.useSmaa &&
+      !isMobileOrBattery &&
+      this.graphics.preset !== 'performance' &&
+      activeDpr < 1.5;
+
+    if (allowSmaa) {
       this.hdrPass.renderToScreen = false;
       this.smaaPass.enabled = true;
       this.smaaPass.renderToScreen = true;
@@ -372,7 +387,7 @@ export class FilmicOpticalPipeline {
 
     if (!this.enabled) {
       this.renderer.autoClear = true;
-      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMapping = LOOK_SPEC.postProcessing.toneMapping;
       this.applyPixelScaleNow(clampedScale);
       return;
     }
@@ -387,16 +402,21 @@ export class FilmicOpticalPipeline {
         this.smaa.applyPreset(SMAAPreset.LOW);
       }
     }
+    this.bloom.luminanceMaterial.threshold = LOOK_SPEC.postProcessing.bloomLuminanceThreshold;
+    this.bloom.mipmapBlurPass.radius = LOOK_SPEC.postProcessing.bloomRadius;
     this.bloom.intensity = !this.tierAllowBloom
       ? 0
       : this.graphics.preset === 'ultra'
-        ? 0.86
+        ? LOOK_SPEC.postProcessing.bloomIntensity * 1.05
         : this.graphics.preset === 'high'
-          ? 0.76
-          : 0.68;
+          ? LOOK_SPEC.postProcessing.bloomIntensity
+          : LOOK_SPEC.postProcessing.bloomIntensity * 0.9;
 
     this.filmicGrade.setLutPreset(this.graphics.colorLut, false);
-    this.anamorphicPass.enabled = this.graphics.anamorphicGlare;
+    this.anamorphicPass.enabled = this.isPhotoMode && this.graphics.anamorphicGlare;
+    if (!this.isPhotoMode) {
+      this.chromaticPass.enabled = false;
+    }
     this.syncTerminalPassRouting();
     this.syncDofFromPhotoSettings();
     this.applyPixelScaleNow(clampedScale);
@@ -408,24 +428,31 @@ export class FilmicOpticalPipeline {
    * - Battery Saver: bypasses EffectComposer cleanly with direct ACESFilmicToneMapping render
    */
   public applyDeviceTierBudget(budget: TierBudget): void {
+    this.activeTier = budget.tier;
+    const isMobileTier = budget.tier === 'mobile_balanced' || budget.tier === 'battery_saver';
+    const perfBudget = isMobileTier ? PERF_BUDGET.mobile : PERF_BUDGET.desktop;
+
     this.tierForceBypass = budget.postProcessBypass;
-    this.tierAllowSmaa = budget.smaaEnabled;
+    this.tierAllowSmaa = budget.smaaEnabled && perfBudget.useSmaa && !isMobileTier;
     this.tierAllowDof = budget.dofEnabled;
     this.tierAllowBloom = budget.bloomEnabled;
 
-    const targetBloomScale = budget.bloomHalfRes ? 0.5 : 1.0;
+    const targetBloomScale = budget.bloomHalfRes || perfBudget.useHalfResBloom ? 0.5 : 1.0;
     const scaleChanged = Math.abs(this.bloom.resolution.scale - targetBloomScale) > 0.01;
     this.bloom.resolution.scale = targetBloomScale;
-    this.bloom.mipmapBlurPass.levels = budget.tier === 'mobile_balanced' ? 4 : 6;
+    this.bloom.mipmapBlurPass.levels = isMobileTier ? 4 : 5;
 
     if (budget.postProcessBypass) {
       this.enabled = false;
       this.dofPass.enabled = false;
+      this.speedRainPass.enabled = false;
+      this.anamorphicPass.enabled = false;
+      this.chromaticPass.enabled = false;
       this.smaaPass.enabled = false;
       this.smaaPass.renderToScreen = false;
       this.hdrPass.renderToScreen = false;
       this.renderer.autoClear = true;
-      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMapping = LOOK_SPEC.postProcessing.toneMapping;
       return;
     }
 
@@ -473,6 +500,10 @@ export class FilmicOpticalPipeline {
         this.effectiveRenderScale = this.graphics.renderScale;
         this.applyPixelScaleNow(this.effectiveRenderScale);
       }
+    } else if (wasPhotoMode && !isPhotoMode) {
+      // Immediately bypass heavy photo-only passes on return to live driving
+      this.chromaticPass.enabled = false;
+      this.anamorphicPass.enabled = false;
     }
     this.syncDofFromPhotoSettings();
   }
@@ -533,7 +564,7 @@ export class FilmicOpticalPipeline {
       this.lastCapturedBaseExposure = THREE.MathUtils.clamp(
         this.renderer.toneMappingExposure,
         0.32,
-        1.25
+        1.8
       );
     }
 
@@ -543,72 +574,104 @@ export class FilmicOpticalPipeline {
     }
 
     const speedNorm = THREE.MathUtils.clamp((speedKmh - 110) / 230, 0, 1);
-    const photoCa = this.isPhotoMode ? 0.00035 : 0;
-    const caAmount =
-      speedNorm * speedNorm * 0.0017 + (nitrousActive ? 0.0015 : 0) + photoCa;
-    this.caOffset.set(caAmount, caAmount * 0.65);
-    this.chromatic.offset = this.caOffset;
-    this.chromaticPass.enabled = caAmount > 0.00005;
 
+    // Lean live-gameplay composer: bypass full-res chromatic aberration & anamorphic streaks outside Photo Mode
+    if (this.isPhotoMode) {
+      const caAmount =
+        speedNorm * speedNorm * 0.0017 + (nitrousActive ? 0.0015 : 0) + 0.00035;
+      this.caOffset.set(caAmount, caAmount * 0.65);
+      this.chromatic.offset = this.caOffset;
+      this.chromaticPass.enabled = caAmount > 0.00005;
+
+      this.anamorphicPass.enabled = this.graphics.anamorphicGlare;
+      if (this.anamorphicPass.enabled) {
+        const glareBoost =
+          (inTunnel ? 1.15 : 1.0) * (nitrousActive ? 1.2 : 1.0) * 1.1;
+        this.anamorphicGlare.setParams({
+          threshold: 2.35,
+          intensity: 0.56 * glareBoost,
+          streakLength: this.graphics.preset === 'ultra' ? 1.15 : 0.95,
+        });
+      }
+    } else {
+      this.chromaticPass.enabled = false;
+      this.anamorphicPass.enabled = false;
+    }
+
+    // Subtle calibrated vignette (~0.18) preserving bright peripheral readability
     const targetDarkness =
-      0.38 +
-      speedNorm * 0.14 +
-      (nitrousActive ? 0.07 : 0) +
-      (inTunnel ? 0.08 : 0) +
-      (this.isPhotoMode ? 0.04 : 0);
+      LOOK_SPEC.postProcessing.vignetteDarkness +
+      speedNorm * 0.05 +
+      (nitrousActive ? 0.02 : 0) +
+      (inTunnel ? 0.03 : 0) +
+      (this.isPhotoMode ? 0.03 : 0);
     this.vignette.darkness = THREE.MathUtils.lerp(
       this.vignette.darkness,
       targetDarkness,
       0.12
     );
 
-    const flashBloomBoost = this.tunnelExitFlash * 0.42;
+    // Half-res selective bloom calibrated from LOOK_SPEC so only true emissives (>1.18) bloom
+    const flashBloomBoost = this.tunnelExitFlash * 0.16;
     const baseBloom =
-      this.graphics.preset === 'ultra' ? 0.84 : this.graphics.preset === 'high' ? 0.78 : 0.7;
+      this.graphics.preset === 'ultra'
+        ? LOOK_SPEC.postProcessing.bloomIntensity * 1.05
+        : this.graphics.preset === 'high'
+          ? LOOK_SPEC.postProcessing.bloomIntensity
+          : LOOK_SPEC.postProcessing.bloomIntensity * 0.9;
     const targetBloom =
-      (nitrousActive ? 1.04 : inTunnel ? 0.94 : baseBloom) + flashBloomBoost;
+      baseBloom * (nitrousActive ? 1.2 : inTunnel ? 1.12 : 1.0) + flashBloomBoost;
     this.bloom.intensity = this.tierAllowBloom
       ? THREE.MathUtils.lerp(this.bloom.intensity, targetBloom, 0.12)
       : 0;
 
-    // Subtle horizontal anamorphic lens glare strictly on ultra-bright HDR highlights (> ~1.8)
-    this.anamorphicPass.enabled = this.graphics.anamorphicGlare;
-    if (this.anamorphicPass.enabled) {
-      const glareBoost =
-        (inTunnel ? 1.15 : 1.0) *
-        (nitrousActive ? 1.2 : 1.0) *
-        (this.isPhotoMode ? 1.1 : 1.0);
-      this.anamorphicGlare.setParams({
-        threshold: 2.35,
-        intensity: 0.56 * glareBoost,
-        streakLength: this.graphics.preset === 'ultra' ? 1.15 : 0.95,
-      });
-    }
-
-    // Velocity peripheral speed blur, rain beading, and slow-shutter Photo Mode motion streaks
+    // Speed/Rain pass: active in Photo Mode, or in live gameplay strictly when raining >160 km/h on desktop high/ultra
     const activeTime = timeSec !== undefined ? timeSec : this.elapsedSec;
-    const shutterBlur = this.isPhotoMode ? this.computeShutterBlurFactor() : 0;
-    const speedBlurActive = this.graphics.motionBlur && (speedKmh > 178 || shutterBlur > 0.02);
-    const rainActive = this.graphics.rainBeading && isRaining && rainIntensity > 0.01;
+    if (this.isPhotoMode) {
+      const shutterBlur = this.computeShutterBlurFactor();
+      const speedBlurActive = this.graphics.motionBlur && (speedKmh > 178 || shutterBlur > 0.02);
+      const rainActive = this.graphics.rainBeading && isRaining && rainIntensity > 0.01;
 
-    this.speedRainPass.enabled = speedBlurActive || rainActive;
-    if (this.speedRainPass.enabled) {
-      const photoVirtualKmh = shutterBlur > 0.02 ? 182 + shutterBlur * 135 : 0;
-      const effectiveSpeed = this.graphics.motionBlur
-        ? Math.max(speedKmh, photoVirtualKmh)
-        : 0;
-      this.speedRain.setParams(
-        effectiveSpeed,
-        rainActive,
-        rainActive ? rainIntensity : 0,
-        activeTime,
-        this.aspect
-      );
-      if (this.graphics.motionBlur && shutterBlur > 0.02) {
-        const curSpeedFactor = Number(this.speedRain.uniforms.get('uSpeedFactor')!.value);
-        this.speedRain.uniforms.get('uSpeedFactor')!.value = Math.max(
-          curSpeedFactor,
-          shutterBlur * 0.72
+      this.speedRainPass.enabled = speedBlurActive || rainActive;
+      if (this.speedRainPass.enabled) {
+        const photoVirtualKmh = shutterBlur > 0.02 ? 182 + shutterBlur * 135 : 0;
+        const effectiveSpeed = this.graphics.motionBlur
+          ? Math.max(speedKmh, photoVirtualKmh)
+          : 0;
+        this.speedRain.setParams(
+          effectiveSpeed,
+          rainActive,
+          rainActive ? rainIntensity : 0,
+          activeTime,
+          this.aspect
+        );
+        if (this.graphics.motionBlur && shutterBlur > 0.02) {
+          const curSpeedFactor = Number(this.speedRain.uniforms.get('uSpeedFactor')!.value);
+          this.speedRain.uniforms.get('uSpeedFactor')!.value = Math.max(
+            curSpeedFactor,
+            shutterBlur * 0.72
+          );
+        }
+      }
+    } else {
+      const isDesktopHighOrUltra =
+        (this.activeTier === null || this.activeTier === 'ultra' || this.activeTier === 'high') &&
+        (this.graphics.preset === 'ultra' || this.graphics.preset === 'high');
+      const liveRainAtSpeed =
+        isDesktopHighOrUltra &&
+        this.graphics.rainBeading &&
+        isRaining &&
+        rainIntensity > 0.01 &&
+        speedKmh > 160;
+
+      this.speedRainPass.enabled = liveRainAtSpeed;
+      if (liveRainAtSpeed) {
+        this.speedRain.setParams(
+          this.graphics.motionBlur ? speedKmh : 0,
+          true,
+          rainIntensity,
+          activeTime,
+          this.aspect
         );
       }
     }
@@ -616,16 +679,19 @@ export class FilmicOpticalPipeline {
     // Photo Mode Circular Bokeh Depth of Field (strictly isolated & disabled during driving)
     this.syncDofFromPhotoSettings();
 
-    // Color Grading LUT & Photo Mode Exposure / Contrast
+    // Color Grading LUT & Photo Mode Exposure / Contrast / Saturation
     const activeLut: ColorLutPreset = this.isPhotoMode
       ? this.photoSettings.colorLut
       : this.graphics.colorLut;
-    const activeContrast = this.isPhotoMode ? this.photoSettings.contrast : 1.0;
+    const activeContrast = this.isPhotoMode
+      ? this.photoSettings.contrast
+      : LOOK_SPEC.postProcessing.gradeContrast;
     const activeExposureBias = this.isPhotoMode ? this.photoSettings.exposureBias : 0.0;
 
     this.filmicGrade.setParams({
       colorLut: activeLut,
       contrast: activeContrast,
+      saturation: LOOK_SPEC.postProcessing.gradeSaturation,
       exposureBias: activeExposureBias,
       exposureScale: this.currentExposure,
     });
@@ -707,7 +773,7 @@ export class FilmicOpticalPipeline {
       this.lastCapturedBaseExposure = THREE.MathUtils.clamp(
         this.renderer.toneMappingExposure,
         0.32,
-        1.25
+        1.8
       );
     }
 
@@ -768,7 +834,7 @@ export class FilmicOpticalPipeline {
       const desiredExposure = THREE.MathUtils.clamp(
         baseExposure * adaptationGain * entryDipMul * exitFlashMul,
         0.34,
-        1.45
+        2.2
       );
 
       const expSmooth = this.isPhotoMode ? 3.5 : 7.5;
@@ -960,7 +1026,9 @@ export class FilmicOpticalPipeline {
   }
 
   public getExposureEvOffset(): number {
-    return Math.log2(Math.max(0.05, this.getEffectiveExposureWithBias() / 0.62));
+    return Math.log2(
+      Math.max(0.05, this.getEffectiveExposureWithBias() / LOOK_SPEC.postProcessing.toneMappingExposure)
+    );
   }
 
   public getEffectiveRenderScale(): number {

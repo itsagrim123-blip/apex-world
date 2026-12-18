@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { normalizeMaterialTextureSpaces } from '../../core/PerfAndLookSpec';
 
 export interface AssetManifestEntry {
   id: number;
@@ -59,17 +60,115 @@ export interface ExtractedPart {
   material: THREE.Material;
 }
 
+export interface DisposeObjectOptions {
+  disposeGeometries?: boolean;
+  disposeMaterials?: boolean;
+  disposeTextures?: boolean;
+}
+
+const MATERIAL_TEXTURE_SLOTS = [
+  'map',
+  'emissiveMap',
+  'normalMap',
+  'roughnessMap',
+  'metalnessMap',
+  'aoMap',
+  'bumpMap',
+  'alphaMap',
+  'displacementMap',
+  'envMap',
+  'lightMap',
+  'specularMap',
+  'clearcoatMap',
+  'clearcoatNormalMap',
+  'clearcoatRoughnessMap',
+  'sheenColorMap',
+  'sheenRoughnessMap',
+  'transmissionMap',
+  'thicknessMap',
+] as const;
+
+/**
+ * Ensures all PBR materials on a loaded scene follow color-space discipline:
+ * SRGBColorSpace for albedo/emissive maps, NoColorSpace for linear data maps.
+ */
+function normalizeSceneMaterials(root: THREE.Object3D): void {
+  const seen = new Set<THREE.Material>();
+  root.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh || !m.material) return;
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    for (const mat of mats) {
+      if (!mat || seen.has(mat)) continue;
+      seen.add(mat);
+      normalizeMaterialTextureSpaces(mat);
+    }
+  });
+}
+
+function toNonIndexedOwned(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  if (!geo.index) return geo;
+  const nonIdx = geo.toNonIndexed();
+  geo.dispose();
+  return nonIdx;
+}
+
 /**
  * Central manifest-driven loader and template cache for all 41 Blender GLB assets.
  * Uses local Draco decoders at `/draco/` with zero external network dependencies.
  */
 export class BlenderAssetRegistry {
+  public static readonly DRACO_DECODER_PATH = '/draco/';
   private static _instance: BlenderAssetRegistry | null = null;
   public static get instance(): BlenderAssetRegistry {
     if (!BlenderAssetRegistry._instance) {
       BlenderAssetRegistry._instance = new BlenderAssetRegistry();
     }
     return BlenderAssetRegistry._instance;
+  }
+
+  /**
+   * Safely disposes unused cloned geometries, materials, and (optionally) textures on any Object3D
+   * without double-disposing shared references. Leave `disposeTextures: false` when disposing
+   * shallow clones that still share textures with cached templates.
+   */
+  public static disposeObject3D(root: THREE.Object3D, options: DisposeObjectOptions = {}): void {
+    const {
+      disposeGeometries = true,
+      disposeMaterials = true,
+      disposeTextures = false,
+    } = options;
+    const geos = new Set<THREE.BufferGeometry>();
+    const mats = new Set<THREE.Material>();
+    const textures = new Set<THREE.Texture>();
+
+    root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      if (disposeGeometries && mesh.geometry) {
+        geos.add(mesh.geometry);
+      }
+      if (mesh.material) {
+        const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const mat of list) {
+          if (!mat) continue;
+          if (disposeMaterials) mats.add(mat);
+          if (disposeTextures) {
+            const record = mat as unknown as Record<string, unknown>;
+            for (const slot of MATERIAL_TEXTURE_SLOTS) {
+              const tex = record[slot];
+              if (tex && typeof tex === 'object' && 'isTexture' in tex) {
+                textures.add(tex as THREE.Texture);
+              }
+            }
+          }
+        }
+      }
+    });
+
+    for (const tex of textures) tex.dispose();
+    for (const mat of mats) mat.dispose();
+    for (const geo of geos) geo.dispose();
   }
 
   private readonly gltfLoader: GLTFLoader;
@@ -85,9 +184,28 @@ export class BlenderAssetRegistry {
 
   private constructor() {
     this.dracoLoader = new DRACOLoader();
-    this.dracoLoader.setDecoderPath('/draco/');
+    this.dracoLoader.setDecoderPath(BlenderAssetRegistry.DRACO_DECODER_PATH);
     this.gltfLoader = new GLTFLoader();
     this.gltfLoader.setDRACOLoader(this.dracoLoader);
+  }
+
+  public getDracoDecoderPath(): string {
+    return BlenderAssetRegistry.DRACO_DECODER_PATH;
+  }
+
+  /**
+   * Verifies that the local `/draco/` decoder files are reachable when running in a browser.
+   */
+  public async verifyDracoSetup(): Promise<boolean> {
+    if (typeof fetch !== 'function') return false;
+    try {
+      const res = await fetch(`${BlenderAssetRegistry.DRACO_DECODER_PATH}draco_wasm_wrapper.js`, {
+        method: 'HEAD',
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
   }
 
   public async loadManifest(): Promise<AssetManifest | null> {
@@ -97,12 +215,27 @@ export class BlenderAssetRegistry {
     this.manifestPromise = (async () => {
       try {
         const res = await fetch('/models/asset-manifest.json');
-        if (!res.ok) return null;
+        if (!res.ok) {
+          this.manifestPromise = null;
+          return null;
+        }
         const data = (await res.json()) as AssetManifest;
+        if (!data || !Array.isArray(data.assets)) {
+          this.manifestPromise = null;
+          return null;
+        }
+        for (const asset of data.assets) {
+          if (typeof asset.originGroundOffset !== 'number' || !Number.isFinite(asset.originGroundOffset)) {
+            const fallbackMinY = asset.boundsMin?.y;
+            asset.originGroundOffset =
+              typeof fallbackMinY === 'number' && Number.isFinite(fallbackMinY) ? fallbackMinY : 0;
+          }
+        }
         this.manifest = data;
-        this.totalCount = data.assets?.length ?? 0;
+        this.totalCount = data.assets.length;
         return data;
       } catch {
+        this.manifestPromise = null;
         return null;
       }
     })();
@@ -111,6 +244,12 @@ export class BlenderAssetRegistry {
 
   public getEntry(name: string): AssetManifestEntry | null {
     return this.manifest?.assets.find((a) => a.name === name) ?? null;
+  }
+
+  public getOriginGroundOffset(name: string): number {
+    const entry = this.getEntry(name);
+    if (!entry) return 0;
+    return Number.isFinite(entry.originGroundOffset) ? entry.originGroundOffset : 0;
   }
 
   public getManifest(): AssetManifest | null {
@@ -132,6 +271,7 @@ export class BlenderAssetRegistry {
       try {
         const gltf = await this.gltfLoader.loadAsync(entry.glbWebPath);
         gltf.scene.updateMatrixWorld(true);
+        normalizeSceneMaterials(gltf.scene);
         gltf.scene.traverse((obj) => {
           const m = obj as THREE.Mesh;
           if (!m.isMesh) return;
@@ -141,6 +281,11 @@ export class BlenderAssetRegistry {
           m.castShadow = !isSmallOrInterior;
           m.receiveShadow = true;
         });
+
+        if (!Number.isFinite(entry.originGroundOffset)) {
+          const box = new THREE.Box3().setFromObject(gltf.scene);
+          entry.originGroundOffset = box.isEmpty() ? 0 : box.min.y;
+        }
 
         const wrapped: LoadedBlenderAsset = { entry, scene: gltf.scene };
         this.templates.set(name, wrapped);
@@ -175,22 +320,41 @@ export class BlenderAssetRegistry {
     this.isReady = true;
   }
 
-  public cloneTemplate(name: string): { group: THREE.Group; entry: AssetManifestEntry } | null {
+  public cloneTemplate(
+    name: string
+  ): { group: THREE.Group; entry: AssetManifestEntry; originGroundOffset: number } | null {
     const tpl = this.templates.get(name);
     if (!tpl) return null;
     const cloned = tpl.scene.clone(true);
     cloned.updateMatrixWorld(true);
-    return { group: cloned, entry: tpl.entry };
+    const originGroundOffset = Number.isFinite(tpl.entry.originGroundOffset)
+      ? tpl.entry.originGroundOffset
+      : 0;
+    return { group: cloned, entry: tpl.entry, originGroundOffset };
   }
 
-  public async loadPlayerCar(): Promise<{ group: THREE.Group; entry: AssetManifestEntry } | null> {
+  public async loadPlayerCar(): Promise<{
+    group: THREE.Group;
+    entry: AssetManifestEntry;
+    originGroundOffset: number;
+  } | null> {
     const loaded = await this.loadAsset('player-apex-supercar');
     if (!loaded) return null;
-    return { group: loaded.scene.clone(true), entry: loaded.entry };
+    const originGroundOffset = Number.isFinite(loaded.entry.originGroundOffset)
+      ? loaded.entry.originGroundOffset
+      : 0;
+    return { group: loaded.scene.clone(true), entry: loaded.entry, originGroundOffset };
   }
 
   public getTrafficTemplate(name: string): LoadedBlenderAsset | null {
     return this.templates.get(name) ?? null;
+  }
+
+  /**
+   * Disposes a cloned Object3D's geometries/materials (and optionally owned textures).
+   */
+  public disposeClonedObject(root: THREE.Object3D, options?: DisposeObjectOptions): void {
+    BlenderAssetRegistry.disposeObject3D(root, options);
   }
 
   /**
@@ -227,7 +391,7 @@ export class BlenderAssetRegistry {
       const relMat = new THREE.Matrix4().multiplyMatrices(rootInv, mesh.matrixWorld);
       g.applyMatrix4(relMat);
       // Ensure uniform attributes so mergeGeometries never rejects mixed indexed/non-indexed parts
-      const nonIdx = g.index ? g.toNonIndexed() : g;
+      const nonIdx = toNonIndexedOwned(g);
       if (!nonIdx.getAttribute('normal')) nonIdx.computeVertexNormals();
       if (!nonIdx.getAttribute('uv')) {
         const count = nonIdx.getAttribute('position').count;
@@ -243,12 +407,15 @@ export class BlenderAssetRegistry {
       geos.push(nonIdx);
     });
 
-    if (geos.length === 0 || !chosenMat) return null;
+    if (geos.length === 0 || !chosenMat) {
+      for (const g of geos) g.dispose();
+      return null;
+    }
     const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
-    if (!merged) return null;
     if (geos.length > 1) {
       for (const g of geos) g.dispose();
     }
+    if (!merged) return null;
     merged.computeBoundingSphere();
     return { geometry: merged, material: chosenMat };
   }
@@ -288,7 +455,7 @@ export class BlenderAssetRegistry {
         if (!mat) return;
         const g = mesh.geometry.clone();
         g.applyMatrix4(relMat);
-        const nonIdx = g.index ? g.toNonIndexed() : g;
+        const nonIdx = toNonIndexedOwned(g);
         if (!nonIdx.getAttribute('normal')) nonIdx.computeVertexNormals();
         if (!nonIdx.getAttribute('uv')) {
           nonIdx.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(nonIdx.getAttribute('position').count * 2), 2));
@@ -342,6 +509,7 @@ export class BlenderAssetRegistry {
       if (list.length > 1) list.forEach((g) => g.dispose());
       if (m) perMatMerged.push(m);
     }
+    if (perMatMerged.length === 0) return null;
     const finalGeo = mergeGeometries(perMatMerged, true);
     perMatMerged.forEach((g) => g.dispose());
     if (!finalGeo) return null;
@@ -350,7 +518,23 @@ export class BlenderAssetRegistry {
   }
 
   public dispose(): void {
+    for (const tpl of this.templates.values()) {
+      BlenderAssetRegistry.disposeObject3D(tpl.scene, {
+        disposeGeometries: true,
+        disposeMaterials: true,
+        disposeTextures: true,
+      });
+    }
     this.dracoLoader.dispose();
     this.templates.clear();
+    this.inflight.clear();
+    this.manifest = null;
+    this.manifestPromise = null;
+    this.isReady = false;
+    this.loadedCount = 0;
+    this.totalCount = 0;
+    if (BlenderAssetRegistry._instance === this) {
+      BlenderAssetRegistry._instance = null;
+    }
   }
 }

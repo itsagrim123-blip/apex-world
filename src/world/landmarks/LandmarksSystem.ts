@@ -10,13 +10,14 @@ import {
 import { COASTAL_OCEAN_Y } from '../WorldQuery';
 import type { BlenderAssetRegistry } from '../../engine/assets/BlenderAssetRegistry';
 import { WorldEnvironmentState } from '../WorldEnvironmentState';
+import { PERF_BUDGET, normalizeMaterialTextureSpaces } from '../../core/PerfAndLookSpec';
 import { mergeGeometryParts, type GeometryPart } from '../road/GeomUtils';
 import { OriginSync } from '../road/OriginSync';
 
 const LANDMARK_INTERVAL_M = 1500; // Every 1.5 km (within 1.2–1.8 km band)
 const BRIDGE_PERIOD_M = 1450; // Matches WorldQuery modBridge period
-const BEHIND_PRUNE_M = 250;
-const AHEAD_STREAM_M = 1050;
+const BEHIND_PRUNE_M = 180;
+const AHEAD_STREAM_M = 580;
 
 export interface LandmarkFlagAnchor {
   id: string;
@@ -137,6 +138,33 @@ export class LandmarksSystem {
   private readonly tmpMat4 = new THREE.Matrix4();
   private blenderRegistry: BlenderAssetRegistry | null = null;
 
+  private mobileMode = false;
+
+  public setMobileMode(mobile: boolean): void {
+    if (this.mobileMode === mobile) return;
+    this.mobileMode = mobile;
+    for (const lm of this.landmarks.values()) {
+      lm.group.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          (obj as THREE.Mesh).castShadow = !mobile;
+        }
+      });
+    }
+  }
+
+  private normalizeCloneGroup(root: THREE.Object3D): void {
+    root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.castShadow = !this.mobileMode;
+      mesh.receiveShadow = true;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (m) normalizeMaterialTextureSpaces(m);
+      }
+    });
+  }
+
   constructor() {
     this.container.name = 'landmarksSystem';
 
@@ -152,7 +180,7 @@ export class LandmarksSystem {
     });
 
     this.beaconMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(3.2, 0.2, 0.15),
+      color: new THREE.Color(2.2, 0.2, 0.15),
       toneMapped: false,
     });
 
@@ -161,6 +189,7 @@ export class LandmarksSystem {
       map: this.dinerSignTex,
       toneMapped: false,
     });
+    normalizeMaterialTextureSpaces(this.dinerSignMat);
 
     this.beaconGeo = new THREE.SphereGeometry(0.42, 16, 12);
   }
@@ -210,12 +239,14 @@ export class LandmarksSystem {
     const night = THREE.MathUtils.clamp(nightFactor ?? uEnv.uNightFactor.value, 0, 1);
 
     const cameraU = -cameraAbsZ;
+    const budget = this.mobileMode ? PERF_BUDGET.mobile : PERF_BUDGET.desktop;
+    const aheadM = Math.max(AHEAD_STREAM_M, budget.propMaxDistanceM * 2.2);
     const minU = cameraU - BEHIND_PRUNE_M;
-    const maxU = cameraU + AHEAD_STREAM_M;
+    const maxU = cameraU + aheadM;
 
-    // 1. Dispose landmarks >250m behind camera
+    // 1. Dispose landmarks >180m behind camera
     for (const [key, lm] of this.landmarks.entries()) {
-      if (lm.uEnd < minU || lm.uStart > maxU + 250) {
+      if (lm.uEnd < minU || lm.uStart > maxU + 150) {
         this.disposeLandmark(lm);
         this.landmarks.delete(key);
       }
@@ -275,9 +306,9 @@ export class LandmarksSystem {
     }
 
     // 4. Animate night-reactive emissive glow & red aviation warning strobe beacons
-    const glowScale = THREE.MathUtils.lerp(0.65, 1.85, night);
+    const glowScale = THREE.MathUtils.lerp(0.55, 1.35, night);
     this.emissiveMat.color.setScalar(glowScale);
-    this.dinerSignMat.color.setScalar(THREE.MathUtils.lerp(0.95, 1.8, night));
+    this.dinerSignMat.color.setScalar(THREE.MathUtils.lerp(0.85, 1.35, night));
 
     const beaconPulse = Math.pow(Math.max(0, Math.sin(t * 2.8)), 3.0);
     const beaconGain = 0.35 + beaconPulse * (1.8 + night * 1.6);
@@ -410,6 +441,7 @@ export class LandmarksSystem {
         m4Pos(padCenterD, padLocalY, 0, 0, sSign > 0 ? Math.PI * 0.5 : -Math.PI * 0.5, 0)
       );
       holder.applyMatrix4(stationBasis);
+      this.normalizeCloneGroup(blenderStation.group);
       holder.add(blenderStation.group);
       group.add(holder);
 
@@ -660,21 +692,21 @@ export class LandmarksSystem {
     const turnoutD = edgeD + side * 4.9;
     const roadEdgeY = sp.pos.y + sp.right.y * edgeD - anchorAbs.y;
 
-    // 1. Paved Cantilever Turnout Deck Apron + Deep Cliff Caisson Retaining Piers
+    // 1. Paved Cantilever Turnout Deck Apron + Deep Cliff Retaining Wall (-4.5m skirt so hillslopes never float)
     opaqueParts.push({
-      geo: new THREE.BoxGeometry(9.8, 0.95, 42.0),
-      matrix: basis.clone().multiply(m4Pos(turnoutD, roadEdgeY - 0.5, 0)),
+      geo: new THREE.BoxGeometry(9.8, 4.6, 42.0),
+      matrix: basis.clone().multiply(m4Pos(turnoutD, roadEdgeY - 2.32, 0)),
       color: 0x6f757e,
     });
     // Tapered turnout entry/exit ramps
     opaqueParts.push({
-      geo: new THREE.BoxGeometry(5.8, 0.88, 16.0),
-      matrix: basis.clone().multiply(m4Pos(edgeD + side * 2.4, roadEdgeY - 0.48, 24.0, 0, side * -0.26, 0)),
+      geo: new THREE.BoxGeometry(5.8, 4.0, 16.0),
+      matrix: basis.clone().multiply(m4Pos(edgeD + side * 2.4, roadEdgeY - 2.04, 24.0, 0, side * -0.26, 0)),
       color: 0x686e77,
     });
     opaqueParts.push({
-      geo: new THREE.BoxGeometry(5.8, 0.88, 16.0),
-      matrix: basis.clone().multiply(m4Pos(edgeD + side * 2.4, roadEdgeY - 0.48, -24.0, 0, side * 0.26, 0)),
+      geo: new THREE.BoxGeometry(5.8, 4.0, 16.0),
+      matrix: basis.clone().multiply(m4Pos(edgeD + side * 2.4, roadEdgeY - 2.04, -24.0, 0, side * 0.26, 0)),
       color: 0x686e77,
     });
     // Subterranean cliff/seabed concrete caisson columns plunging -22m downward
@@ -707,6 +739,7 @@ export class LandmarksSystem {
         m4Pos(turnoutD + side * 0.4, roadEdgeY, 0, 0, -Math.PI * 0.5, 0)
       );
       holder.applyMatrix4(ovBasis);
+      this.normalizeCloneGroup(blenderOverlook.group);
       holder.add(blenderOverlook.group);
       group.add(holder);
 
@@ -1117,6 +1150,7 @@ export class LandmarksSystem {
     const roll = Math.sin(slotIdx * 2.3) * 0.06;
     boatClone.group.rotation.set(0, yaw, roll);
     boatClone.group.scale.setScalar(1.2);
+    this.normalizeCloneGroup(boatClone.group);
     group.add(boatClone.group);
 
     return {
